@@ -14,19 +14,27 @@ docker_login() {
     local username="${DOCKERHUB_USERNAME:-}"
     local password="${DOCKERHUB_PASSWORD:-}"
     local registry="${DOCKER_REGISTRY:-docker.io}"
-    
+    local temp_pw_file=""
+
     if [[ -z "$username" || -z "$password" ]]; then
         log_error "DOCKERHUB_USERNAME or DOCKERHUB_PASSWORD not set"
         return 1
     fi
-    
+
     log_info "Logging in to ${registry} as ${username}"
-    
-    if echo "$password" | docker login "$registry" -u "$username" --password-stdin; then
+
+    # Use temp file to avoid password exposure in process list
+    # SEC-01: Avoid echo "$password" | ... which exposes password in /proc
+    temp_pw_file=$(mktemp) && chmod 600 "$temp_pw_file"
+    echo -n "$password" > "$temp_pw_file"
+
+    if docker login "$registry" -u "$username" --password-stdin < "$temp_pw_file"; then
         log_success "Docker login successful"
+        rm -f "$temp_pw_file"
         return 0
     else
         log_error "Docker login failed"
+        rm -f "$temp_pw_file"
         return 1
     fi
 }

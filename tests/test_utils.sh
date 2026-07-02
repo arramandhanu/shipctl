@@ -232,6 +232,24 @@ EOF
 cleanup_test_dir "$TEST_DIR"
 
 #------------------------------------------------------------------------------
+# backup_current_state / get_rollback_tag
+#------------------------------------------------------------------------------
+echo ""
+echo -e "${CYAN}[TEST] backup_current_state / get_rollback_tag${RESET}"
+
+TEST_DIR=$(create_test_dir)
+
+(
+    export DEPLOY_ROOT="$TEST_DIR"
+
+    backup_current_state "frontend" "v1.2.3"
+    rollback_tag=$(get_rollback_tag "frontend")
+    assert_eq "v1.2.3" "$rollback_tag" "get_rollback_tag: reads saved rollback tag"
+)
+
+cleanup_test_dir "$TEST_DIR"
+
+#------------------------------------------------------------------------------
 # Summary
 #------------------------------------------------------------------------------
 echo ""

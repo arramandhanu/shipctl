@@ -30,8 +30,11 @@ _shipctl_completions() {
     fi
     
     # All available options
-    opts="-h --help -v --version -l --list -a --all -e --env -t --tag -c --config -n --dry-run -y --yes --skip-checks --build-only --deploy-only --rollback --no-logs --local --orchestrator --provider --stack --cluster --verbose init"
-    
+    opts="-h --help -v --version -l --list -a --all -e --env -t --tag -c --config -n --dry-run -y --yes --skip-checks --build-only --deploy-only --rollback --no-logs --local --orchestrator --provider --stack --cluster --namespace init doctor status logs history stats catalog portal gitops rbac"
+
+    # Commands that need sub-command completion
+    local commands="init doctor status logs history stats catalog portal gitops rbac"
+
     # Handle option arguments
     case "${prev}" in
         -e|--env)
@@ -60,7 +63,7 @@ _shipctl_completions() {
             COMPREPLY=( $(compgen -W "local aws gcp azure alibaba" -- "${cur}") )
             return 0
             ;;
-        --stack)
+        --stack|--namespace)
             # No sensible default completions for stack names
             return 0
             ;;
@@ -70,6 +73,23 @@ _shipctl_completions() {
                 local contexts=$(kubectl config get-contexts -o name 2>/dev/null)
                 COMPREPLY=( $(compgen -W "${contexts}" -- "${cur}") )
             fi
+            return 0
+            ;;
+        # Sub-commands
+        catalog)
+            COMPREPLY=( $(compgen -W "list register search sync export get update unregister" -- "${cur}") )
+            return 0
+            ;;
+        portal)
+            COMPREPLY=( $(compgen -W "start open generate" -- "${cur}") )
+            return 0
+            ;;
+        gitops)
+            COMPREPLY=( $(compgen -W "init generate capture diff drift sync watch" -- "${cur}") )
+            return 0
+            ;;
+        rbac)
+            COMPREPLY=( $(compgen -W "users add-user remove-user update-user audit check whoami" -- "${cur}") )
             return 0
             ;;
     esac
@@ -95,9 +115,9 @@ _shipctl_completions() {
     if [[ -z "$services" ]]; then
         services="frontend backend api"
     fi
-    
-    # Complete service names
-    COMPREPLY=( $(compgen -W "${services} init" -- "${cur}") )
+
+    # Complete service names and commands
+    COMPREPLY=( $(compgen -W "${services} ${commands}" -- "${cur}") )
     return 0
 }
 

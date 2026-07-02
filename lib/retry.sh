@@ -29,67 +29,68 @@ HEALTH_CHECK_INTERVAL="${HEALTH_CHECK_INTERVAL:-5}"
 # Retry a command with exponential backoff
 #
 # Usage: retry [options] -- command [args...]
-#   --attempts N     Max attempts (default: 3)
-#   --delay N        Initial delay in seconds (default: 5)
-#   --backoff N      Backoff multiplier (default: 2)
-#   --max-delay N    Maximum delay between retries (default: 60)
-#   --on-retry CMD   Command to run before each retry
+#   --attempts N       Max attempts (default: 3)
+#   --delay N          Initial delay in seconds (default: 5)
+#   --backoff N        Backoff multiplier (default: 2)
+#   --max-delay N      Maximum delay between retries (default: 60)
+#   --on-retry-fn FN   Function name to call before each retry (SEC-02: safe, no eval)
 #------------------------------------------------------------------------------
 retry() {
     local max_attempts="$RETRY_MAX_ATTEMPTS"
     local delay="$RETRY_DELAY"
     local backoff="$RETRY_BACKOFF"
     local max_delay="$RETRY_MAX_DELAY"
-    local on_retry=""
-    
+    local on_retry_fn=""
+
     # Parse options
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --attempts)  max_attempts="$2"; shift 2 ;;
-            --delay)     delay="$2"; shift 2 ;;
-            --backoff)   backoff="$2"; shift 2 ;;
-            --max-delay) max_delay="$2"; shift 2 ;;
-            --on-retry)  on_retry="$2"; shift 2 ;;
-            --)          shift; break ;;
-            *)           break ;;
+            --attempts)     max_attempts="$2"; shift 2 ;;
+            --delay)        delay="$2"; shift 2 ;;
+            --backoff)      backoff="$2"; shift 2 ;;
+            --max-delay)    max_delay="$2"; shift 2 ;;
+            --on-retry-fn)  on_retry_fn="$2"; shift 2 ;;
+            --)             shift; break ;;
+            *)              break ;;
         esac
     done
-    
+
     local attempt=1
     local current_delay="$delay"
-    
+
     while [[ $attempt -le $max_attempts ]]; do
         # Run the command and capture exit code
         local exit_code=0
         "$@" || exit_code=$?
-        
+
         if [[ $exit_code -eq 0 ]]; then
             return 0
         fi
-        
+
         if [[ $attempt -eq $max_attempts ]]; then
             log_error "Command failed after ${max_attempts} attempts: $*"
             return $exit_code
         fi
-        
+
         log_warn "Attempt ${attempt}/${max_attempts} failed (exit: ${exit_code}). Retrying in ${current_delay}s..."
-        
-        # Run on-retry hook if set
-        if [[ -n "$on_retry" ]]; then
-            eval "$on_retry"
+
+        # Run on-retry hook if set (call as function, not eval string)
+        # SEC-02: Avoid eval "$on_retry" which allows code injection
+        if [[ -n "$on_retry_fn" ]] && declare -f "$on_retry_fn" &>/dev/null; then
+            "$on_retry_fn"
         fi
-        
+
         sleep "$current_delay"
-        
+
         # Calculate next delay with backoff (capped at max)
         current_delay=$((current_delay * backoff))
         if [[ $current_delay -gt $max_delay ]]; then
             current_delay=$max_delay
         fi
-        
+
         ((attempt++))
     done
-    
+
     return 1
 }
 
@@ -148,11 +149,13 @@ ssh_with_timeout() {
     local user="$2"
     local key="$3"
     shift 3
-    
+
     ssh -o ConnectTimeout="${SSH_CONNECT_TIMEOUT}" \
         -o ServerAliveInterval=15 \
         -o ServerAliveCountMax=3 \
-        -o StrictHostKeyChecking=accept-new \
+        -o BatchMode=yes \
+        -o StrictHostKeyChecking=yes \
+        -o UserKnownHostsFile="${HOME}/.ssh/known_hosts" \
         -i "$key" \
         "${user}@${host}" \
         "$@"

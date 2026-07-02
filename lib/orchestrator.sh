@@ -109,13 +109,11 @@ validate_kubernetes_prerequisites() {
         return 1
     fi
     
-    # For local mode, verify cluster connectivity
-    if [[ "${LOCAL_MODE:-false}" == "true" ]]; then
-        if ! kubectl cluster-info &>/dev/null; then
-            log_warn "Cannot connect to Kubernetes cluster"
-            log_info "Check your kubeconfig and context"
-            return 1
-        fi
+    # Kubernetes deployments always use the local kubectl context.
+    if ! kubectl cluster-info &>/dev/null; then
+        log_warn "Cannot connect to Kubernetes cluster"
+        log_info "Check your kubeconfig and context"
+        return 1
     fi
     
     return 0
@@ -141,6 +139,34 @@ orchestrator_deploy() {
             ;;
         kubernetes|k8s)
             k8s_deploy "$image" "$tag" "$service_name" "$compose_file" "$stack_name"
+            ;;
+        *)
+            log_error "Unknown orchestrator: $orchestrator"
+            return 1
+            ;;
+    esac
+}
+
+#------------------------------------------------------------------------------
+# Dry-run deployment preview
+#------------------------------------------------------------------------------
+orchestrator_deploy_dry_run() {
+    local orchestrator="$1"
+    local image="$2"
+    local tag="$3"
+    local service_name="$4"
+    local compose_file="$5"
+    local stack_name="${6:-}"
+
+    case "$orchestrator" in
+        compose)
+            compose_deploy_dry_run "$image" "$tag" "$service_name" "$compose_file"
+            ;;
+        swarm)
+            swarm_deploy_dry_run "$image" "$tag" "$service_name" "$compose_file" "$stack_name"
+            ;;
+        kubernetes|k8s)
+            k8s_deploy_dry_run "$image" "$tag" "$service_name" "$compose_file" "$stack_name"
             ;;
         *)
             log_error "Unknown orchestrator: $orchestrator"

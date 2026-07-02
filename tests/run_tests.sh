@@ -220,6 +220,7 @@ test_orchestrator_functions() {
         "orchestrator_detect"
         "orchestrator_validate"
         "orchestrator_deploy"
+        "orchestrator_deploy_dry_run"
         "orchestrator_rollback"
         "orchestrator_status"
         "orchestrator_scale"
@@ -305,6 +306,7 @@ test_provider_functions() {
     local functions=(
         "provider_validate"
         "provider_deploy"
+        "provider_rollback"
         "provider_registry_login"
         "provider_push_image"
         "provider_is_cloud"

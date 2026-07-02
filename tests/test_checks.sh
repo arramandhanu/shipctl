@@ -108,6 +108,64 @@ chmod 600 "$SSH_KEY_FILE"
 cleanup_test_dir "$TEST_DIR"
 
 #------------------------------------------------------------------------------
+# run_preflight_checks
+#------------------------------------------------------------------------------
+echo ""
+echo -e "${CYAN}[TEST] run_preflight_checks${RESET}"
+
+cloud_output=$(
+    provider_is_cloud() { [[ "$1" != "local" ]]; }
+    provider_validate() { echo "provider_validate:$1"; return 0; }
+    check_commands() { echo "check_commands:$*"; return 0; }
+    check_docker_running() { echo "check_docker_running"; return 0; }
+    check_docker_login() { echo "check_docker_login"; return 0; }
+    check_git_clean() { echo "check_git_clean"; return 0; }
+    check_git_url() { echo "check_git_url:$1"; return 0; }
+    check_ssh_key() { echo "check_ssh_key"; return 0; }
+    check_ssh_connection() { echo "check_ssh_connection"; return 0; }
+    check_remote_compose() { echo "check_remote_compose"; return 0; }
+    check_remote_disk_space() { echo "check_remote_disk_space"; return 0; }
+    check_dockerfile() { echo "check_dockerfile:$1"; return 0; }
+    orchestrator_validate() { echo "orchestrator_validate:$1"; return 0; }
+    LOCAL_MODE=false
+    run_preflight_checks "." "true" "" "compose" "aws" "true"
+)
+
+if [[ "$cloud_output" == *"provider_validate:aws"* ]] && \
+   [[ "$cloud_output" != *"check_docker_running"* ]] && \
+   [[ "$cloud_output" != *"check_ssh_key"* ]] && \
+   [[ "$cloud_output" != *"check_dockerfile:"* ]]; then
+    log_pass "run_preflight_checks: cloud deploy-only uses provider validation without local docker/ssh checks"
+else
+    log_fail "run_preflight_checks: cloud deploy-only branching is incorrect"
+fi
+
+local_output=$(
+    provider_is_cloud() { return 1; }
+    check_commands() { echo "check_commands:$*"; return 0; }
+    check_docker_running() { echo "check_docker_running"; return 0; }
+    check_docker_login() { echo "check_docker_login"; return 0; }
+    check_git_clean() { echo "check_git_clean"; return 0; }
+    check_git_url() { echo "check_git_url:$1"; return 0; }
+    check_ssh_key() { echo "check_ssh_key"; return 0; }
+    check_ssh_connection() { echo "check_ssh_connection"; return 0; }
+    check_remote_compose() { echo "check_remote_compose"; return 0; }
+    check_remote_disk_space() { echo "check_remote_disk_space"; return 0; }
+    check_dockerfile() { echo "check_dockerfile:$1"; return 0; }
+    orchestrator_validate() { echo "orchestrator_validate:$1"; return 0; }
+    LOCAL_MODE=true
+    run_preflight_checks "." "true" "" "compose" "local" "true"
+)
+
+if [[ "$local_output" == *"orchestrator_validate:compose"* ]] && \
+   [[ "$local_output" != *"check_ssh_key"* ]] && \
+   [[ "$local_output" != *"check_dockerfile:"* ]]; then
+    log_pass "run_preflight_checks: local deploy-only uses orchestrator validation without ssh/dockerfile checks"
+else
+    log_fail "run_preflight_checks: local deploy-only branching is incorrect"
+fi
+
+#------------------------------------------------------------------------------
 # Summary
 #------------------------------------------------------------------------------
 echo ""

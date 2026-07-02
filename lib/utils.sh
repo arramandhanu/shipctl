@@ -149,8 +149,8 @@ get_service_config() {
         return 1
     fi
     
-    local full_key="${service_name^^}_${config_key^^}"
-    full_key="${full_key//-/_}"
+    local full_key
+    full_key=$(echo "${service_name}_${config_key}" | tr '[:lower:]' '[:upper:]' | tr '-' '_')
     
     grep -E "^${full_key}=" "$config_file" 2>/dev/null | cut -d= -f2- | tr -d '"' | tr -d "'"
 }
@@ -175,13 +175,15 @@ service_exists() {
 # Backup current state
 backup_current_state() {
     local service_name="$1"
+    local current_tag="${2:-}"
     local backup_dir="${DEPLOY_ROOT:-$(get_project_root)}/.deploy-backups"
     local backup_file="${backup_dir}/${service_name}.last"
     
     mkdir -p "$backup_dir"
     
-    local current_tag
-    current_tag=$(get_service_config "$service_name" "last_deployed_tag" 2>/dev/null || echo "")
+    if [[ -z "$current_tag" ]]; then
+        current_tag=$(get_service_config "$service_name" "last_deployed_tag" 2>/dev/null || echo "")
+    fi
     
     if [[ -n "$current_tag" ]]; then
         echo "$current_tag" > "$backup_file"

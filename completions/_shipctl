@@ -40,8 +40,17 @@ _shipctl() {
     local -a commands
     commands=(
         'init:Initialize shipctl configuration'
+        'doctor:Run environment diagnostics'
+        'status:Show service deployment status'
+        'logs:Show service container logs'
+        'history:Show deployment history'
+        'stats:Show deployment statistics'
+        'catalog:Service catalog management'
+        'portal:Start developer portal web UI'
+        'gitops:GitOps mode operations'
+        'rbac:RBAC management'
     )
-    
+
     _arguments -s \
         '(-h --help)'{-h,--help}'[Show help message]' \
         '(-v --version)'{-v,--version}'[Show version]' \
@@ -58,12 +67,12 @@ _shipctl() {
         '--rollback[Rollback to previous version]' \
         '--no-logs[Disable log output]' \
         '--local[Local mode (no SSH)]' \
-        '--verbose[Enable verbose output]' \
         '--orchestrator[Container orchestrator]:orchestrator:(compose swarm kubernetes k8s)' \
         '--provider[Cloud provider]:provider:(local aws gcp azure alibaba)' \
         '--stack[Stack name for Swarm]:stack name:' \
+        '--namespace[Kubernetes namespace]:namespace:' \
         '--cluster[Kubernetes cluster]:cluster:_shipctl_clusters' \
-        '*:service:_shipctl_services' \
+        '*:service or command:_shipctl_services' \
         && return 0
 }
 
