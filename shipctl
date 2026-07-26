@@ -57,7 +57,7 @@ source "${DEPLOY_ROOT}/lib/providers/alibaba.sh"
 #------------------------------------------------------------------------------
 # Version
 #------------------------------------------------------------------------------
-readonly VERSION="0.7.0"
+readonly VERSION="0.8.0"
 
 #------------------------------------------------------------------------------
 # Default options
@@ -76,6 +76,11 @@ LOCAL_MODE=false
 CUSTOM_CONFIG=""
 PARALLEL=false
 PARALLEL_JOBS=4
+WATCH_MODE=false
+WATCH_INTERVAL=30
+
+# Scale options
+SCALE_REPLICAS=""
 
 # Helm options
 USE_HELM=false
@@ -118,6 +123,8 @@ show_help() {
     echo -e "    ${GREEN}shipctl${RESET} ${CYAN}gitops${RESET}         GitOps mode (sync, diff, watch)"
     echo -e "    ${GREEN}shipctl${RESET} ${CYAN}dashboard${RESET}       Show deployment dashboard"
     echo -e "    ${GREEN}shipctl${RESET} ${CYAN}cluster${RESET}         Multi-cluster management"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}scale${RESET}          Scale service replicas"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}doctor${RESET}          Self-diagnosis"
     echo ""
     echo -e "${BOLD}OPTIONS${RESET}"
     echo -e "    ${GREEN}-h, --help${RESET}          Show this help"
@@ -129,8 +136,11 @@ show_help() {
     echo -e "    ${GREEN}--config${RESET} ${GRAY}FILE${RESET}       Config file"
     echo -e "    ${GREEN}--local${RESET}             Deploy locally (no SSH)"
     echo -e "    ${GREEN}--parallel${RESET}           Deploy services in parallel"
+    echo -e "    ${GREEN}--watch${RESET}             Watch mode (continuous deploy)"
+    echo -e "    ${GREEN}--interval${RESET} ${GRAY}SEC${RESET}      Watch interval ${GRAY}[default: 30]${RESET}"
     echo -e "    ${GREEN}--orchestrator${RESET} ${GRAY}T${RESET}   compose, swarm, kubernetes"
     echo -e "    ${GREEN}--provider${RESET} ${GRAY}CLOUD${RESET}    aws, gcp, azure, alibaba"
+    echo -e "    ${GREEN}--scale${RESET} ${GRAY}N${RESET}          Scale to N replicas"
     echo ""
     echo -e "${BOLD}GITOPS${RESET}"
     echo -e "    ${GREEN}shipctl gitops init${RESET}     Initialize GitOps"
@@ -768,6 +778,247 @@ cmd_cluster() {
 }
 
 #------------------------------------------------------------------------------
+# Scale service
+#------------------------------------------------------------------------------
+cmd_scale() {
+    local service="$1"
+    local replicas="${2:-}"
+
+    if [[ -z "$service" ]] || [[ -z "$replicas" ]]; then
+        echo ""
+        echo -e "${BOLD}${CYAN}shipctl scale${RESET} - Scale Service Replicas"
+        echo ""
+        echo -e "${BOLD}USAGE${RESET}"
+        echo -e "    ${GREEN}shipctl scale${RESET} ${CYAN}<service>${RESET} ${GRAY}<replicas>${RESET}"
+        echo ""
+        echo -e "${BOLD}EXAMPLES${RESET}"
+        echo -e "    ${CYAN}shipctl scale frontend 3${RESET}     Scale frontend to 3 replicas"
+        echo -e "    ${CYAN}shipctl --scale 5 backend${RESET}      Scale backend to 5 replicas"
+        echo ""
+        return 1
+    fi
+
+    echo ""
+    echo -e "${BOLD}━━━ Scaling: ${service} ━━━${RESET}"
+    echo -e "  Replicas: ${replicas}"
+
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${MAGENTA}  ⚡ DRY-RUN${RESET}"
+        return 0
+    fi
+
+    local orchestrator
+    orchestrator=$(config_get_orchestrator 2>/dev/null || echo "compose")
+
+    case "$orchestrator" in
+        compose)
+            if [[ "$LOCAL_MODE" == "true" ]]; then
+                docker compose up -d --scale "${service}=${replicas}" 2>/dev/null || {
+                    log_error "Failed to scale $service"
+                    return 1
+                }
+            else
+                ssh -o BatchMode=yes "${REMOTE_USER}@${REMOTE_HOST}" \
+                    "cd '${REMOTE_COMPOSE_DIR:-.}' && docker compose up -d --scale ${service}=${replicas}" 2>/dev/null || {
+                    log_error "Failed to scale $service"
+                    return 1
+                }
+            fi
+            ;;
+        kubernetes|k8s)
+            kubectl scale deployment/"$service" --replicas="$replicas" 2>/dev/null || {
+                log_error "Failed to scale $service"
+                return 1
+            }
+            ;;
+        swarm)
+            docker service scale "${service}=${replicas}" 2>/dev/null || {
+                log_error "Failed to scale $service"
+                return 1
+            }
+            ;;
+        *)
+            log_error "Scaling not supported for orchestrator: $orchestrator"
+            return 1
+            ;;
+    esac
+
+    echo -e "${GREEN}  ✓ Scaled to ${replicas} replicas${RESET}"
+    return 0
+}
+
+#------------------------------------------------------------------------------
+# Self-diagnosis
+#------------------------------------------------------------------------------
+cmd_doctor() {
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ shipctl Doctor ━━━${RESET}"
+    echo ""
+
+    local errors=0
+
+    # Version
+    echo -e "  ${CYAN}Version:${RESET} v${VERSION}"
+
+    # Shell
+    echo -e "  ${CYAN}Shell:${RESET} ${SHELL##*/} $BASH_VERSION"
+
+    # OS
+    echo -e "  ${CYAN}OS:${RESET} $(uname -s) $(uname -m)"
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Dependencies ━━━${RESET}"
+    echo ""
+
+    # Docker
+    if command -v docker &>/dev/null; then
+        local docker_ver
+        docker_ver=$(docker --version 2>/dev/null | cut -d' ' -f3 | tr -d ',')
+        echo -e "  ${GREEN}✓${RESET} docker: $docker_ver"
+    else
+        echo -e "  ${RED}✗${RESET} docker: not found"
+        ((errors++)) || true
+    fi
+
+    # Docker Compose V2
+    if docker compose version &>/dev/null; then
+        local compose_ver
+        compose_ver=$(docker compose version --short 2>/dev/null)
+        echo -e "  ${GREEN}✓${RESET} docker compose: $compose_ver"
+    elif command -v docker-compose &>/dev/null; then
+        local compose_ver
+        compose_ver=$(docker-compose --version 2>/dev/null | cut -d' ' -f4 | tr -d ',')
+        echo -e "  ${GREEN}✓${RESET} docker-compose: $compose_ver"
+    else
+        echo -e "  ${YELLOW}⚠${RESET} docker compose: not found (compose V2 recommended)"
+    fi
+
+    # kubectl
+    if command -v kubectl &>/dev/null; then
+        local k8s_ver
+        k8s_ver=$(kubectl version --client --short 2>/dev/null | cut -d' ' -f3)
+        echo -e "  ${GREEN}✓${RESET} kubectl: $k8s_ver"
+    else
+        echo -e "  ${GRAY}─${RESET} kubectl: not installed (optional)"
+    fi
+
+    # helm
+    if command -v helm &>/dev/null; then
+        local helm_ver
+        helm_ver=$(helm version --short 2>/dev/null)
+        echo -e "  ${GREEN}✓${RESET} helm: $helm_ver"
+    else
+        echo -e "  ${GRAY}─${RESET} helm: not installed (optional)"
+    fi
+
+    # git
+    if command -v git &>/dev/null; then
+        local git_ver
+        git_ver=$(git --version 2>/dev/null | cut -d' ' -f3)
+        echo -e "  ${GREEN}✓${RESET} git: $git_ver"
+    else
+        echo -e "  ${RED}✗${RESET} git: not found"
+        ((errors++)) || true
+    fi
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Configuration ━━━${RESET}"
+    echo ""
+
+    # Config file
+    local config_file
+    config_file=$(config_resolve 2>/dev/null)
+    if [[ -n "$config_file" ]]; then
+        echo -e "  ${GREEN}✓${RESET} Config: $config_file"
+    else
+        echo -e "  ${YELLOW}⚠${RESET} Config: not found (run 'shipctl init' or 'shipctl setup')"
+    fi
+
+    # .env
+    if [[ -f ".env" ]]; then
+        echo -e "  ${GREEN}✓${RESET} .env: exists"
+    elif [[ -f ".env.example" ]]; then
+        echo -e "  ${YELLOW}⚠${RESET} .env: missing (copy .env.example)"
+    else
+        echo -e "  ${GRAY}─${RESET} .env: not required"
+    fi
+
+    # docker-compose.yml
+    if [[ -f "docker-compose.yml" ]] || [[ -f "docker-compose.yaml" ]]; then
+        local compose_file="docker-compose.yml"
+        [[ -f "docker-compose.yaml" ]] && compose_file="docker-compose.yaml"
+        local svc_count
+        svc_count=$(grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | wc -l | xargs)
+        echo -e "  ${GREEN}✓${RESET} Compose: $compose_file ($svc_count services)"
+    else
+        echo -e "  ${GRAY}─${RESET} Compose: not found"
+    fi
+
+    # SSH key
+    if [[ -n "$SSH_KEY" ]]; then
+        local ssh_key_expanded="${SSH_KEY/#\~/$HOME}"
+        if [[ -f "$ssh_key_expanded" ]]; then
+            echo -e "  ${GREEN}✓${RESET} SSH key: $SSH_KEY"
+        else
+            echo -e "  ${RED}✗${RESET} SSH key: not found ($SSH_KEY)"
+            ((errors++)) || true
+        fi
+    else
+        echo -e "  ${GRAY}─${RESET} SSH key: not configured"
+    fi
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Docker Status ━━━${RESET}"
+    echo ""
+
+    # Docker daemon
+    if docker info &>/dev/null; then
+        echo -e "  ${GREEN}✓${RESET} Docker daemon: running"
+
+        local containers
+        containers=$(docker ps --format '{{.Names}}' 2>/dev/null | wc -l | xargs)
+        echo -e "  ${CYAN}Containers running:${RESET} $containers"
+    else
+        echo -e "  ${RED}✗${RESET} Docker daemon: not running"
+        ((errors++)) || true
+    fi
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Registry ━━━${RESET}"
+    echo ""
+
+    # Check registry connectivity
+    local registry="${DOCKER_REGISTRY:-docker.io}"
+    if [[ "$registry" == "docker.io" ]]; then
+        if curl -s --max-time 5 "https://registry.hub.docker.com/v2/" > /dev/null 2>&1; then
+            echo -e "  ${GREEN}✓${RESET} Docker Hub: reachable"
+        else
+            echo -e "  ${RED}✗${RESET} Docker Hub: unreachable"
+            ((errors++)) || true
+        fi
+    else
+        if curl -s --max-time 5 "https://$registry/v2/" > /dev/null 2>&1; then
+            echo -e "  ${GREEN}✓${RESET} Registry ($registry): reachable"
+        else
+            echo -e "  ${YELLOW}⚠${RESET} Registry ($registry): unreachable (may need login)"
+        fi
+    fi
+
+    echo ""
+
+    # Summary
+    if ((errors > 0)); then
+        echo -e "${RED}✗ ${errors} error(s) found${RESET}"
+        echo ""
+        echo -e "${YELLOW}Fix the issues above and run 'shipctl doctor' again.${RESET}"
+        return 1
+    else
+        echo -e "${GREEN}✓ All checks passed!${RESET}"
+        return 0
+    fi
+}
+
+#------------------------------------------------------------------------------
 # Main
 #------------------------------------------------------------------------------
 main() {
@@ -817,6 +1068,18 @@ main() {
             --parallel)
                 PARALLEL=true
                 shift
+                ;;
+            --watch)
+                WATCH_MODE=true
+                shift
+                ;;
+            --interval)
+                WATCH_INTERVAL="$2"
+                shift 2
+                ;;
+            --scale)
+                SCALE_REPLICAS="$2"
+                shift 2
                 ;;
             --orchestrator)
                 ORCHESTRATOR="$2"
@@ -896,6 +1159,15 @@ main() {
                 cmd_cluster "$@"
                 exit $?
                 ;;
+            scale)
+                shift
+                cmd_scale "$@"
+                exit $?
+                ;;
+            doctor)
+                cmd_doctor
+                exit $?
+                ;;
             -*)
                 log_error "Unknown option: $1"
                 echo "Use --help for usage"
@@ -933,8 +1205,32 @@ main() {
     print_header "shipctl v${VERSION}"
     print_status "Services" "${services[*]}"
     print_status "Tag" "$tag"
-    print_status "Mode" "$([[ "$DRY_RUN" == "true" ]] && echo "DRY-RUN" || echo "DEPLOY")$([[ "$ROLLBACK" == "true" ]] && echo " (ROLLBACK)" || echo "")$([[ "$PARALLEL" == "true" ]] && echo " [PARALLEL]" || echo "")"
+    print_status "Mode" "$([[ "$DRY_RUN" == "true" ]] && echo "DRY-RUN" || echo "DEPLOY")$([[ "$ROLLBACK" == "true" ]] && echo " (ROLLBACK)" || echo "")$([[ "$PARALLEL" == "true" ]] && echo " [PARALLEL]" || echo "")$([[ "$WATCH_MODE" == "true" ]] && echo " [WATCH]" || echo "")"
     echo ""
+
+    # Watch mode
+    if [[ "$WATCH_MODE" == "true" ]]; then
+        echo -e "${YELLOW}Watching for changes every ${WATCH_INTERVAL}s...${RESET}"
+        echo -e "${GRAY}Press Ctrl+C to stop${RESET}"
+        echo ""
+
+        local last_tag=""
+        while true; do
+            local current_tag
+            current_tag=$(get_git_sha 7)
+
+            if [[ "$current_tag" != "$last_tag" && -n "$last_tag" ]]; then
+                echo ""
+                echo -e "${CYAN}━━━ Change detected: ${current_tag} ━━━${RESET}"
+                for service in "${services[@]}"; do
+                    deploy_service "$service" "$current_tag" || true
+                done
+            fi
+            last_tag="$current_tag"
+            echo -e "${GRAY}Last check: $(date '+%H:%M:%S') | Current: $current_tag${RESET}"
+            sleep "$WATCH_INTERVAL"
+        done
+    fi
 
     # Execute
     local failed=0

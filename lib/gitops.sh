@@ -394,28 +394,61 @@ gitops_diff() {
     # Generate actual state
     gitops_capture_actual
 
-    echo -e "${BOLD}Desired State:${RESET}"
+    echo -e "${BOLD}${GREEN}Desired State:${RESET}"
     if [[ -f "$GITOPS_DESIRED_STATE" ]]; then
-        cat "$GITOPS_DESIRED_STATE"
+        # Show with color highlighting
+        grep -E "^(apiVersion|kind|metadata|spec|services|  - name)" "$GITOPS_DESIRED_STATE" | \
+            while IFS= read -r line; do
+                if [[ "$line" =~ "  - name:" ]]; then
+                    echo -e "  ${CYAN}${line}${RESET}"
+                elif [[ "$line" =~ ^[[:space:]]{2}[a-z] ]] && [[ "$line" =~ ":" ]]; then
+                    echo -e "  ${GRAY}${line}${RESET}"
+                else
+                    echo -e "  ${line}"
+                fi
+            done
     else
         echo -e "${GRAY}(not generated - run 'shipctl gitops generate')${RESET}"
     fi
 
     echo ""
-    echo -e "${BOLD}Actual State:${RESET}"
+    echo -e "${BOLD}${MAGENTA}Actual State:${RESET}"
     if [[ -f "$GITOPS_ACTUAL_STATE" ]]; then
-        cat "$GITOPS_ACTUAL_STATE"
+        grep -E "^(apiVersion|kind|metadata|spec|services|  - name|deployed_tag|status)" "$GITOPS_ACTUAL_STATE" | \
+            while IFS= read -r line; do
+                if [[ "$line" =~ "  - name:" ]]; then
+                    echo -e "  ${CYAN}${line}${RESET}"
+                elif [[ "$line" =~ "deployed_tag:" ]]; then
+                    echo -e "  ${GREEN}${line}${RESET}"
+                elif [[ "$line" =~ "status:" ]]; then
+                    if [[ "$line" =~ "success" ]]; then
+                        echo -e "  ${GREEN}${line}${RESET}"
+                    else
+                        echo -e "  ${YELLOW}${line}${RESET}"
+                    fi
+                else
+                    echo -e "  ${GRAY}${line}${RESET}"
+                fi
+            done
     else
         echo -e "${GRAY}(not captured - run 'shipctl gitops capture')${RESET}"
     fi
 
     echo ""
-    echo -e "${BOLD}Drift Report:${RESET}"
+    echo -e "${BOLD}━━━ Drift Summary ━━━${RESET}"
     if [[ -f "$GITOPS_DRIFT_FILE" ]]; then
-        cat "$GITOPS_DRIFT_FILE"
+        local drift_count
+        drift_count=$(grep -c "drift_type:" "$GITOPS_DRIFT_FILE" 2>/dev/null || echo "0")
+        if ((drift_count == 0)); then
+            echo -e "${GREEN}✓ No drift detected${RESET}"
+        else
+            echo -e "${YELLOW}⚠ ${drift_count} service(s) drifted${RESET}"
+            grep -A2 "drift_type:" "$GITOPS_DRIFT_FILE" 2>/dev/null | grep "name:" | sed 's/.*name: /  /'
+        fi
     else
-        echo -e "${GRAY}(no drift report - run 'shipctl gitops diff' to generate)${RESET}"
+        echo -e "${GRAY}(run 'shipctl gitops diff' to detect drift)${RESET}"
     fi
+    echo ""
 }
 
 #------------------------------------------------------------------------------
