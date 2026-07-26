@@ -374,7 +374,7 @@ test_cli_help() {
     
     assert_contains "$help_output" "--orchestrator" "Help shows --orchestrator flag"
     assert_contains "$help_output" "--provider" "Help shows --provider flag"
-    assert_contains "$help_output" "--cluster" "Help shows --cluster flag"
+    assert_contains "$help_output" "cluster" "Help shows cluster command"
     assert_contains "$help_output" "swarm" "Help mentions Swarm"
     assert_contains "$help_output" "aws" "Help mentions AWS"
     assert_contains "$help_output" "gcp" "Help mentions GCP"
