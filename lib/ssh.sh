@@ -8,6 +8,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/colors.sh"
 
 #------------------------------------------------------------------------------
+# SSH options - security hardened
+# SEC-03: Use StrictHostKeyChecking=yes to prevent TOFU attacks
+#         Use known_hosts file for known hosts verification
+#------------------------------------------------------------------------------
+SSH_OPTIONS="-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+
+#------------------------------------------------------------------------------
 # Execute command on remote server
 #------------------------------------------------------------------------------
 ssh_exec() {
@@ -15,11 +22,11 @@ ssh_exec() {
     local remote_user="${2:-${REMOTE_USER:-}}"
     local ssh_key="${3:-${SSH_KEY:-${HOME}/.ssh/id_rsa}}"
     local command="$4"
-    
+
     # Expand ~ if present
     ssh_key="${ssh_key/#\~/$HOME}"
-    
-    ssh -i "$ssh_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+
+    ssh -i "$ssh_key" $SSH_OPTIONS \
         "${remote_user}@${remote_host}" "$command"
 }
 
@@ -73,11 +80,11 @@ set -euo pipefail
 
 cd '${remote_compose_dir}'
 
-# Update image tag in docker-compose.yaml
+# Update image tag in docker-compose.yaml (macOS compatible: use .bak backup)
 if [[ -f docker-compose.yaml ]]; then
-    sed -i 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yaml
+    sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yaml && rm -f docker-compose.yaml.bak
 elif [[ -f docker-compose.yml ]]; then
-    sed -i 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yml
+    sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yml && rm -f docker-compose.yml.bak
 fi
 
 # Pull and recreate
@@ -93,7 +100,7 @@ echo '=== Recent Logs ==='
 docker logs --tail=50 ${container_name} 2>&1 || true
 "
     
-    if ssh -i "$ssh_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+    if ssh -i "$ssh_key" $SSH_OPTIONS \
            "${remote_user}@${remote_host}" "$deploy_script"; then
         log_success "Deployment completed successfully"
         return 0
@@ -137,11 +144,11 @@ else
     export IMAGE_TAG=\"${tag}\"
     
     if [[ -f docker-compose.yaml ]]; then
-        sed -i 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yaml
+        sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yaml && rm -f docker-compose.yaml.bak
     elif [[ -f docker-compose.yml ]]; then
-        sed -i 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yml
+        sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yml && rm -f docker-compose.yml.bak
     fi
-    
+
     docker stack deploy --compose-file docker-compose.yaml --with-registry-auth \"${stack_name}\"
 fi
 
@@ -150,7 +157,7 @@ sleep 5
 docker service ps \"\${full_service_name}\" --no-trunc
 "
     
-    if ssh -i "$ssh_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+    if ssh -i "$ssh_key" $SSH_OPTIONS \
            "${remote_user}@${remote_host}" "$deploy_script"; then
         log_success "Swarm deployment initiated successfully"
         return 0
@@ -172,22 +179,51 @@ ssh_rollback() {
     local rollback_tag="$6"
     local service_name="$7"
     local container_name="$8"
+    local orchestrator="${9:-${ORCHESTRATOR:-compose}}"
+    local stack_name="${10:-${STACK_NAME:-shipctl}}"
     
     # Expand ~ if present
     ssh_key="${ssh_key/#\~/$HOME}"
     
+    if [[ "$orchestrator" == "swarm" ]]; then
+        log_info "Rolling back Swarm service to ${image_name}:${rollback_tag}..."
+
+        local rollback_swarm_script="
+set -euo pipefail
+
+full_service_name=\"${stack_name}_${service_name}\"
+
+if docker service rollback --help >/dev/null 2>&1; then
+    docker service rollback \"\${full_service_name}\" || docker service update --image \"${image_name}:${rollback_tag}\" \"\${full_service_name}\"
+else
+    docker service update --image \"${image_name}:${rollback_tag}\" \"\${full_service_name}\"
+fi
+
+docker service ps \"\${full_service_name}\" --no-trunc
+"
+
+        if ssh -i "$ssh_key" $SSH_OPTIONS \
+               "${remote_user}@${remote_host}" "$rollback_swarm_script"; then
+            log_success "Rollback completed successfully"
+            return 0
+        else
+            log_error "Rollback failed"
+            return 1
+        fi
+    fi
+
     log_info "Rolling back to ${image_name}:${rollback_tag}..."
-    
+
     local rollback_script="
 set -euo pipefail
 
 cd '${remote_compose_dir}'
 
-# Update image tag in docker-compose.yaml
+# Update image tag in docker-compose.yaml (macOS compatible: use .bak backup)
 if [[ -f docker-compose.yaml ]]; then
-    sed -i 's|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|' docker-compose.yaml
+    sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|' docker-compose.yaml && rm -f docker-compose.yaml.bak
 elif [[ -f docker-compose.yml ]]; then
-    sed -i 's|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|' docker-compose.yml
+    sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|' docker-compose.yml && rm -f docker-compose.yml.bak
 fi
 
 # Pull and recreate
@@ -198,7 +234,7 @@ docker compose up -d --no-deps --force-recreate ${service_name}
 docker ps --filter 'name=${container_name}'
 "
     
-    if ssh -i "$ssh_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+    if ssh -i "$ssh_key" $SSH_OPTIONS \
            "${remote_user}@${remote_host}" "$rollback_script"; then
         log_success "Rollback completed successfully"
         return 0
@@ -312,13 +348,20 @@ ssh_get_current_tag() {
     local remote_host="${1:-${REMOTE_HOST:-}}"
     local remote_user="${2:-${REMOTE_USER:-}}"
     local ssh_key="${3:-${SSH_KEY:-${HOME}/.ssh/id_rsa}}"
-    local container_name="$4"
+    local resource_name="$4"
+    local orchestrator="${5:-${ORCHESTRATOR:-compose}}"
+    local stack_name="${6:-${STACK_NAME:-shipctl}}"
     
     # Expand ~ if present
     ssh_key="${ssh_key/#\~/$HOME}"
     
-    ssh -i "$ssh_key" -o BatchMode=yes "${remote_user}@${remote_host}" \
-        "docker inspect --format='{{.Config.Image}}' ${container_name} 2>/dev/null | cut -d: -f2" 2>/dev/null
+    if [[ "$orchestrator" == "swarm" ]]; then
+        ssh -i "$ssh_key" -o BatchMode=yes "${remote_user}@${remote_host}" \
+            "docker service inspect --format='{{.Spec.TaskTemplate.ContainerSpec.Image}}' ${stack_name}_${resource_name} 2>/dev/null | rev | cut -d: -f1 | rev" 2>/dev/null
+    else
+        ssh -i "$ssh_key" -o BatchMode=yes "${remote_user}@${remote_host}" \
+            "docker inspect --format='{{.Config.Image}}' ${resource_name} 2>/dev/null | rev | cut -d: -f1 | rev" 2>/dev/null
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -331,18 +374,31 @@ ssh_deploy_dry_run() {
     local tag="$4"
     local service_name="$5"
     local local_mode="${6:-false}"
+    local orchestrator="${7:-${ORCHESTRATOR:-compose}}"
+    local stack_name="${8:-${STACK_NAME:-shipctl}}"
     
     echo ""
-    if [[ "$local_mode" == "true" ]]; then
-        log_dry "LOCAL MODE (no SSH)"
+    if [[ "$orchestrator" == "swarm" ]]; then
+        if [[ "$local_mode" == "true" ]]; then
+            log_dry "LOCAL MODE (Docker Swarm)"
+        else
+            log_dry "ssh ${remote_host}"
+        fi
         log_dry "  cd ${remote_compose_dir}"
+        log_dry "  docker service update --image ${image_name}:${tag} --force ${stack_name}_${service_name}"
+        log_dry "  # if the service does not exist yet, deploy the stack from docker-compose.yaml"
     else
-        log_dry "ssh ${remote_host}"
-        log_dry "  cd ${remote_compose_dir}"
+        if [[ "$local_mode" == "true" ]]; then
+            log_dry "LOCAL MODE (no SSH)"
+            log_dry "  cd ${remote_compose_dir}"
+        else
+            log_dry "ssh ${remote_host}"
+            log_dry "  cd ${remote_compose_dir}"
+        fi
+        log_dry "  sed -i.bak 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yaml && rm -f docker-compose.yaml.bak"
+        log_dry "  docker compose pull ${service_name}"
+        log_dry "  docker compose up -d --no-deps --force-recreate ${service_name}"
     fi
-    log_dry "  sed -i 's|image: ${image_name}:.*|image: ${image_name}:${tag}|' docker-compose.yaml"
-    log_dry "  docker compose pull ${service_name}"
-    log_dry "  docker compose up -d --no-deps --force-recreate ${service_name}"
 }
 
 #==============================================================================
@@ -368,16 +424,16 @@ local_deploy() {
     
     cd "$compose_dir" || return 1
     
-    # Update image tag in docker-compose.yaml
+    # Update image tag in docker-compose.yaml (macOS compatible: use .bak backup)
     if [[ -f docker-compose.yaml ]]; then
-        sed -i "s|image: ${image_name}:.*|image: ${image_name}:${tag}|" docker-compose.yaml
+        sed -i.bak "s|image: ${image_name}:.*|image: ${image_name}:${tag}|" docker-compose.yaml && rm -f docker-compose.yaml.bak
     elif [[ -f docker-compose.yml ]]; then
-        sed -i "s|image: ${image_name}:.*|image: ${image_name}:${tag}|" docker-compose.yml
+        sed -i.bak "s|image: ${image_name}:.*|image: ${image_name}:${tag}|" docker-compose.yml && rm -f docker-compose.yml.bak
     else
         log_error "No docker-compose.yaml or docker-compose.yml found in ${compose_dir}"
         return 1
     fi
-    
+
     # Pull and recreate
     if ! docker compose pull "$service_name"; then
         log_error "Docker pull failed"
@@ -416,13 +472,13 @@ local_rollback() {
     
     cd "$compose_dir" || return 1
     
-    # Update image tag
+    # Update image tag (macOS compatible: use .bak backup)
     if [[ -f docker-compose.yaml ]]; then
-        sed -i "s|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|" docker-compose.yaml
+        sed -i.bak "s|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|" docker-compose.yaml && rm -f docker-compose.yaml.bak
     elif [[ -f docker-compose.yml ]]; then
-        sed -i "s|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|" docker-compose.yml
+        sed -i.bak "s|image: ${image_name}:.*|image: ${image_name}:${rollback_tag}|" docker-compose.yml && rm -f docker-compose.yml.bak
     fi
-    
+
     docker compose pull "$service_name"
     docker compose up -d --no-deps --force-recreate "$service_name"
     

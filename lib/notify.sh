@@ -46,7 +46,7 @@ notify_is_configured() {
 #------------------------------------------------------------------------------
 notify_build_message() {
     local service="$1"
-    local status="$2"       # success | failure
+    local status="$2"       # success | failure | rollback
     local environment="$3"
     local image_tag="${4:-}"
     local duration="${5:-}"
@@ -54,10 +54,16 @@ notify_build_message() {
     
     local emoji="✅"
     local status_text="Success"
-    if [[ "$status" == "failure" ]]; then
-        emoji="❌"
-        status_text="Failed"
-    fi
+    case "$status" in
+        failure)
+            emoji="❌"
+            status_text="Failed"
+            ;;
+        rollback)
+            emoji="↩️"
+            status_text="Rollback Completed"
+            ;;
+    esac
     
     local msg="${emoji} *Deploy ${status_text}*: \`${service}\`"
     msg+="\n• Environment: \`${environment}\`"

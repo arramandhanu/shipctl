@@ -120,7 +120,8 @@ provider_deploy() {
     local image="$2"
     local tag="$3"
     local service_name="$4"
-    shift 4
+    local target_name="${5:-$service_name}"
+    shift 5
     local extra_args=("$@")
     
     case "$provider" in
@@ -129,16 +130,51 @@ provider_deploy() {
             return 0
             ;;
         aws)
-            aws_ecs_deploy "$image" "$tag" "$service_name" "${extra_args[@]}"
+            aws_ecs_deploy "$image" "$tag" "$service_name" "$target_name" "${extra_args[@]}"
             ;;
         gcp)
             gcp_cloudrun_deploy "$image" "$tag" "$service_name" "${extra_args[@]}"
             ;;
         azure)
-            azure_aci_deploy "$image" "$tag" "$service_name" "${extra_args[@]}"
+            azure_aci_deploy "$image" "$tag" "$target_name" "${extra_args[@]}"
             ;;
         alibaba)
-            alibaba_eci_deploy "$image" "$tag" "$service_name" "${extra_args[@]}"
+            alibaba_eci_deploy "$image" "$tag" "$target_name" "${extra_args[@]}"
+            ;;
+        *)
+            log_error "Unknown cloud provider: $provider"
+            return 1
+            ;;
+    esac
+}
+
+#------------------------------------------------------------------------------
+# Rollback cloud provider deployment
+#------------------------------------------------------------------------------
+provider_rollback() {
+    local provider="$1"
+    local image="$2"
+    local tag="$3"
+    local service_name="$4"
+    local target_name="${5:-$service_name}"
+    shift 5
+    local extra_args=("$@")
+
+    case "$provider" in
+        local)
+            return 0
+            ;;
+        aws)
+            aws_ecs_rollback "$service_name" "${extra_args[@]}"
+            ;;
+        gcp)
+            gcp_cloudrun_rollback "$service_name" "${extra_args[@]}"
+            ;;
+        azure)
+            azure_aci_rollback "$image" "$tag" "$target_name" "${extra_args[@]}"
+            ;;
+        alibaba)
+            alibaba_eci_rollback "$image" "$tag" "$target_name" "${extra_args[@]}"
             ;;
         *)
             log_error "Unknown cloud provider: $provider"

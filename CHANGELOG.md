@@ -7,9 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-06-07
+
 ### Added
-- Behavioral unit tests for core modules
+- **Service Catalog** (`shipctl catalog`) - Service registry with list, register, search, sync
+- **Developer Portal** (`shipctl portal`) - Local web UI for deployment dashboard
+- **GitOps Mode** (`shipctl gitops`) - Declarative deployments with drift detection
+  - `init`, `generate`, `capture`, `diff`, `drift`, `sync`, `watch`
+- **RBAC** (`shipctl rbac`) - Role-based access control with audit logging
+  - `users`, `add-user`, `remove-user`, `update-user`, `audit`, `check`, `whoami`
+- **Drift Detection** - Automatic detection of desired vs actual state
+- **Doctor Command** (`shipctl doctor`) - Comprehensive environment diagnostics
+- **Status Command** (`shipctl status`) - Service deployment status
+- **Logs Command** (`shipctl logs`) - Container log viewer
+- **Deployment Locking** - Prevents concurrent deployments to same service
+- **History & Notifications** - Now wired in deploy flow (was dead code)
+- Behavioral unit tests for catalog, gitops, rbac modules
 - Test fixtures and mock helpers
+
+### Security
+- Fixed SEC-01: Password now uses temp file (avoids `/proc` exposure)
+- Fixed SEC-02: Replaced `eval` with function reference in retry
+- Fixed SEC-03: SSH now uses `StrictHostKeyChecking=yes`
+
+### Compatibility
+- Fixed bash 3.x compatibility (macOS default bash)
+- Fixed macOS `sed -i` compatibility
+
+### Changed
+- Version updated to 0.0.2
+- Orchestrator dry-run support added
+- Provider rollback support added
 
 ## [0.0.1] - 2026-03-02
 

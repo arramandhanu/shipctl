@@ -34,3 +34,6 @@ Thumbs.db
 
 # Local docs (not for repo)
 docs/
+AGENTS.md
+CLAUDE.md
+sessionctl

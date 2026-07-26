@@ -54,14 +54,18 @@ validate_alibaba_prerequisites() {
 #------------------------------------------------------------------------------
 alibaba_acr_login() {
     log_info "Logging into Alibaba Container Registry..."
-    
+
     local registry="registry.${ALICLOUD_REGION}.aliyuncs.com"
-    
+    local temp_pw_file=""
+
+    # SEC-01: Use temp file to avoid password exposure in /proc
+    temp_pw_file=$(mktemp) && chmod 600 "$temp_pw_file"
+
     # Use access key for Docker login
     if [[ -n "${ALICLOUD_ACCESS_KEY:-}" ]]; then
-        echo "${ALICLOUD_SECRET_KEY}" | docker login \
-            --username "${ALICLOUD_ACCESS_KEY}" \
-            --password-stdin "$registry" || {
+        echo -n "${ALICLOUD_SECRET_KEY}" > "$temp_pw_file"
+        docker login --username "${ALICLOUD_ACCESS_KEY}" --password-stdin < "$temp_pw_file" || {
+            rm -f "$temp_pw_file"
             log_error "Failed to login to Alibaba ACR"
             return 1
         }
@@ -69,14 +73,15 @@ alibaba_acr_login() {
         # Use aliyun CLI to get credentials
         local password
         password=$(aliyun cr GetAuthorizationToken --query "data.authorizationToken" --output text)
-        echo "$password" | docker login \
-            --username "aliyun" \
-            --password-stdin "$registry" || {
+        echo -n "$password" > "$temp_pw_file"
+        docker login --username "aliyun" --password-stdin < "$temp_pw_file" || {
+            rm -f "$temp_pw_file"
             log_error "Failed to login to Alibaba ACR"
             return 1
         }
     fi
-    
+
+    rm -f "$temp_pw_file"
     log_success "Alibaba ACR login successful: $registry"
     return 0
 }

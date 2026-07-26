@@ -220,6 +220,7 @@ test_orchestrator_functions() {
         "orchestrator_detect"
         "orchestrator_validate"
         "orchestrator_deploy"
+        "orchestrator_deploy_dry_run"
         "orchestrator_rollback"
         "orchestrator_status"
         "orchestrator_scale"
@@ -305,6 +306,7 @@ test_provider_functions() {
     local functions=(
         "provider_validate"
         "provider_deploy"
+        "provider_rollback"
         "provider_registry_login"
         "provider_push_image"
         "provider_is_cloud"
@@ -372,7 +374,7 @@ test_cli_help() {
     
     assert_contains "$help_output" "--orchestrator" "Help shows --orchestrator flag"
     assert_contains "$help_output" "--provider" "Help shows --provider flag"
-    assert_contains "$help_output" "--cluster" "Help shows --cluster flag"
+    assert_contains "$help_output" "cluster" "Help shows cluster command"
     assert_contains "$help_output" "swarm" "Help mentions Swarm"
     assert_contains "$help_output" "aws" "Help mentions AWS"
     assert_contains "$help_output" "gcp" "Help mentions GCP"

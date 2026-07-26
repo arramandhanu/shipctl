@@ -13,7 +13,6 @@
 #
 #   Usage: shipctl [OPTIONS] [SERVICE...]
 #
-#
 #==============================================================================
 set -euo pipefail
 
@@ -27,8 +26,9 @@ done
 readonly DEPLOY_ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 export DEPLOY_ROOT
 
-# Source libraries
+# Source libraries (core first)
 source "${DEPLOY_ROOT}/lib/colors.sh"
+source "${DEPLOY_ROOT}/lib/config.sh"
 source "${DEPLOY_ROOT}/lib/utils.sh"
 source "${DEPLOY_ROOT}/lib/checks.sh"
 source "${DEPLOY_ROOT}/lib/docker.sh"
@@ -37,6 +37,11 @@ source "${DEPLOY_ROOT}/lib/git.sh"
 source "${DEPLOY_ROOT}/lib/retry.sh"
 source "${DEPLOY_ROOT}/lib/notify.sh"
 source "${DEPLOY_ROOT}/lib/history.sh"
+source "${DEPLOY_ROOT}/lib/secrets.sh"
+source "${DEPLOY_ROOT}/lib/gitops.sh"
+source "${DEPLOY_ROOT}/lib/helm.sh"
+source "${DEPLOY_ROOT}/lib/multi-cluster.sh"
+source "${DEPLOY_ROOT}/lib/dashboard.sh"
 
 # Orchestrator and provider modules
 source "${DEPLOY_ROOT}/lib/orchestrator.sh"
@@ -52,7 +57,7 @@ source "${DEPLOY_ROOT}/lib/providers/alibaba.sh"
 #------------------------------------------------------------------------------
 # Version
 #------------------------------------------------------------------------------
-readonly VERSION="0.0.1"
+readonly VERSION="0.8.0"
 
 #------------------------------------------------------------------------------
 # Default options
@@ -66,14 +71,33 @@ SHOW_LOGS=true
 CUSTOM_TAG=""
 ENVIRONMENT="production"
 ROLLBACK=false
+ROLLBACK_TO=""
 LOCAL_MODE=false
 CUSTOM_CONFIG=""
+PARALLEL=false
+PARALLEL_JOBS=4
+WATCH_MODE=false
+WATCH_INTERVAL=30
+
+# Scale options
+SCALE_REPLICAS=""
+
+# Helm options
+USE_HELM=false
+HELM_CHART=""
+HELM_RELEASE=""
+HELM_VALUES=""
+HELM_SET=""
+
+# Config state
+CONFIG_LOADED=false
 
 # Orchestrator and cloud provider defaults
 ORCHESTRATOR="${ORCHESTRATOR:-compose}"
 CLOUD_PROVIDER="${CLOUD_PROVIDER:-local}"
 STACK_NAME="${STACK_NAME:-}"
 CLUSTER_NAME="${CLUSTER_NAME:-}"
+K8S_NAMESPACE="${K8S_NAMESPACE:-default}"
 
 # Config directories
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/shipctl"
@@ -82,660 +106,916 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/shipctl"
 # Show usage/help
 #------------------------------------------------------------------------------
 show_help() {
-    # Load config to get PROJECT_NAME and services list
-    local config_file="${DEPLOY_ROOT}/config/services.env"
-    local project_name="shipctl"
-    local services_list=""
-    
-    if [[ -f "$config_file" ]]; then
-        source "$config_file"
-        local project_name="${PROJECT_NAME:-shipctl}"
-        services_list="${SERVICES:-}"
-    fi
-    
     echo ""
-    # Build header with dynamic centering
-    local title="${project_name} DEPLOYMENT TOOL v${VERSION}"
-    local box_width=63
-    local title_len=${#title}
-    local padding=$(( (box_width - title_len) / 2 ))
-    local padding_left=""
-    local padding_right=""
-    for ((i=0; i<padding; i++)); do padding_left+=" "; done
-    for ((i=0; i<(box_width - title_len - padding); i++)); do padding_right+=" "; done
-    
-    local border_line=""
-    for ((i=0; i<box_width; i++)); do border_line+="═"; done
-    
-    echo -e "${CYAN}╔${border_line}╗${RESET}"
-    echo -e "${CYAN}║${RESET}${padding_left}${BOLD}${WHITE}${title}${RESET}${padding_right}${CYAN}║${RESET}"
-    echo -e "${CYAN}╚${border_line}╝${RESET}"
+    echo -e "${BOLD}${CYAN}shipctl v${VERSION}${RESET} - Docker Deployment Tool"
     echo ""
-    echo -e "${BOLD}${YELLOW}USAGE${RESET}"
+    echo -e "${BOLD}USAGE${RESET}"
     echo -e "    ${GREEN}shipctl${RESET} ${GRAY}[OPTIONS]${RESET} ${CYAN}[SERVICE...]${RESET}"
     echo ""
-    echo -e "${BOLD}${YELLOW}SERVICES${RESET}"
-    if [[ -n "$services_list" ]]; then
-        IFS=',' read -ra svc_array <<< "$services_list"
-        for svc in "${svc_array[@]}"; do
-            echo -e "    ${CYAN}${svc}${RESET}"
-        done
-    else
-        echo -e "    ${GRAY}(configure in config/services.env)${RESET}"
-    fi
+    echo -e "${BOLD}COMMANDS${RESET}"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}<service>${RESET}       Deploy service(s)"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}setup${RESET}           Interactive setup wizard"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}init${RESET}            Initialize in current directory"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}--list${RESET}         List available services"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}status${RESET}          Show deployment status"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}logs${RESET}            Show service logs"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}history${RESET}         Show deployment history"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}gitops${RESET}         GitOps mode (sync, diff, watch)"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}dashboard${RESET}       Show deployment dashboard"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}cluster${RESET}         Multi-cluster management"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}scale${RESET}          Scale service replicas"
+    echo -e "    ${GREEN}shipctl${RESET} ${CYAN}doctor${RESET}          Self-diagnosis"
     echo ""
-    echo -e "${BOLD}${YELLOW}OPTIONS${RESET}"
-    echo -e "    ${GREEN}-h${RESET}, ${GREEN}--help${RESET}          Show this help message"
-    echo -e "    ${GREEN}-v${RESET}, ${GREEN}--version${RESET}       Show version"
-    echo -e "    ${GREEN}-l${RESET}, ${GREEN}--list${RESET}          List available services"
-    echo -e "    ${GREEN}-a${RESET}, ${GREEN}--all${RESET}           Deploy all services"
-    echo -e "    ${GREEN}-e${RESET}, ${GREEN}--env${RESET} ${GRAY}ENV${RESET}       Environment (staging|production) ${GRAY}[default: production]${RESET}"
-    echo -e "    ${GREEN}-t${RESET}, ${GREEN}--tag${RESET} ${GRAY}TAG${RESET}       Use custom image tag instead of git commit SHA"
-    echo -e "    ${GREEN}-c${RESET}, ${GREEN}--config${RESET} ${GRAY}FILE${RESET}  Use custom config file"
-    echo -e "    ${GREEN}-n${RESET}, ${GREEN}--dry-run${RESET}       Preview what would be executed (no changes)"
-    echo -e "    ${GREEN}-y${RESET}, ${GREEN}--yes${RESET}           Skip confirmation prompts"
-    echo -e "    ${GRAY}--skip-checks${RESET}       Skip pre-flight checks (not recommended)"
-    echo -e "    ${GRAY}--build-only${RESET}        Build and push only, skip deployment"
-    echo -e "    ${GRAY}--deploy-only${RESET}       Deploy only, skip build (requires --tag)"
-    echo -e "    ${GRAY}--rollback${RESET}          Rollback to previous version"
-    echo -e "    ${GRAY}--no-logs${RESET}           Don't show container logs after deploy"
-    echo -e "    ${GREEN}--local${RESET}             Run locally on server (no SSH)"
+    echo -e "${BOLD}OPTIONS${RESET}"
+    echo -e "    ${GREEN}-h, --help${RESET}          Show this help"
+    echo -e "    ${GREEN}-v, --version${RESET}       Show version"
+    echo -e "    ${GREEN}-n, --dry-run${RESET}       Preview only (no changes)"
+    echo -e "    ${GREEN}-y, --yes${RESET}           Skip confirmation"
+    echo -e "    ${GREEN}-t, --tag${RESET} ${GRAY}TAG${RESET}       Use custom image tag"
+    echo -e "    ${GREEN}-e, --env${RESET} ${GRAY}ENV${RESET}       Environment ${GRAY}[default: production]${RESET}"
+    echo -e "    ${GREEN}--config${RESET} ${GRAY}FILE${RESET}       Config file"
+    echo -e "    ${GREEN}--local${RESET}             Deploy locally (no SSH)"
+    echo -e "    ${GREEN}--parallel${RESET}           Deploy services in parallel"
+    echo -e "    ${GREEN}--watch${RESET}             Watch mode (continuous deploy)"
+    echo -e "    ${GREEN}--interval${RESET} ${GRAY}SEC${RESET}      Watch interval ${GRAY}[default: 30]${RESET}"
+    echo -e "    ${GREEN}--orchestrator${RESET} ${GRAY}T${RESET}   compose, swarm, kubernetes"
+    echo -e "    ${GREEN}--provider${RESET} ${GRAY}CLOUD${RESET}    aws, gcp, azure, alibaba"
+    echo -e "    ${GREEN}--scale${RESET} ${GRAY}N${RESET}          Scale to N replicas"
     echo ""
-    echo -e "${BOLD}${YELLOW}ORCHESTRATION${RESET}"
-    echo -e "    ${GREEN}--orchestrator${RESET} ${GRAY}TYPE${RESET} Orchestrator: compose (default), swarm, kubernetes"
-    echo -e "    ${GREEN}--stack${RESET} ${GRAY}NAME${RESET}         Stack name for Docker Swarm"
-    echo -e "    ${GREEN}--namespace${RESET} ${GRAY}NS${RESET}       Kubernetes namespace"
+    echo -e "${BOLD}GITOPS${RESET}"
+    echo -e "    ${GREEN}shipctl gitops init${RESET}     Initialize GitOps"
+    echo -e "    ${GREEN}shipctl gitops diff${RESET}     Show drift (desired vs actual)"
+    echo -e "    ${GREEN}shipctl gitops sync${RESET}     Sync to desired state"
+    echo -e "    ${GREEN}shipctl gitops watch${RESET}    Continuous sync mode"
     echo ""
-    echo -e "${BOLD}${YELLOW}CLOUD PROVIDERS${RESET}"
-    echo -e "    ${GREEN}--provider${RESET} ${GRAY}CLOUD${RESET}     Cloud provider: local (default), aws, gcp, azure, alibaba"
-    echo -e "    ${GREEN}--cluster${RESET} ${GRAY}NAME${RESET}       Cluster name for ECS/AKS/GKE"
+    echo -e "${BOLD}HELM${RESET}"
+    echo -e "    ${GREEN}--chart${RESET} ${GRAY}CHART${RESET}        Helm chart (deploy with Helm)"
+    echo -e "    ${GREEN}--release${RESET} ${GRAY}NAME${RESET}       Helm release name"
+    echo -e "    ${GREEN}--values${RESET} ${GRAY}FILE${RESET}        Helm values file"
     echo ""
-    echo -e "${BOLD}${YELLOW}COMMANDS${RESET}"
-    echo -e "    ${GREEN}init${RESET}                Create config template in current directory"
+    echo -e "${BOLD}CLUSTER${RESET}"
+    echo -e "    ${GREEN}shipctl cluster${RESET}        Show cluster status"
+    echo -e "    ${GREEN}shipctl cluster add${RESET}    Add a cluster"
     echo ""
-    echo -e "${BOLD}${YELLOW}EXAMPLES${RESET}"
-    echo -e "    ${GRAY}# Initialize config in current project${RESET}"
-    echo -e "    ${WHITE}deploy init${RESET}"
+    echo -e "${BOLD}ROLLBACK${RESET}"
+    echo -e "    ${GREEN}--rollback${RESET}           Rollback to previous version"
+    echo -e "    ${GREEN}--to${RESET} ${GRAY}N${RESET}              Rollback to specific version (1=latest, 2=previous)"
     echo ""
-    echo -e "    ${GRAY}# Deploy a single service${RESET}"
-    echo -e "    ${WHITE}shipctl my-service${RESET}"
+    echo -e "${BOLD}EXAMPLES${RESET}"
+    echo -e "    ${GRAY}# Setup${RESET}"
+    echo -e "    ${WHITE}shipctl setup${RESET}"
     echo ""
-    echo -e "    ${GRAY}# Deploy multiple services${RESET}"
-    echo -e "    ${WHITE}shipctl frontend backend${RESET}"
+    echo -e "    ${GRAY}# Deploy${RESET}"
+    echo -e "    ${WHITE}shipctl frontend${RESET}"
+    echo -e "    ${WHITE}shipctl frontend backend api${RESET}"
+    echo -e "    ${WHITE}shipctl --all --parallel${RESET}"
     echo ""
-    echo -e "    ${GRAY}# Deploy all services${RESET}"
-    echo -e "    ${WHITE}shipctl --all${RESET}"
+    echo -e "    ${GRAY}# Rollback${RESET}"
+    echo -e "    ${WHITE}shipctl frontend --rollback${RESET}"
+    echo -e "    ${WHITE}shipctl frontend --rollback --to 2${RESET}"
     echo ""
-    echo -e "    ${GRAY}# Use custom config file${RESET}"
-    echo -e "    ${WHITE}shipctl --config /path/to/config.env frontend${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Preview deployment (dry-run)${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --dry-run${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Deploy to staging environment${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --env staging${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Rollback to previous version${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --rollback${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Deploy locally on server (no SSH needed)${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --local${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Deploy to Docker Swarm${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --orchestrator swarm${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Deploy to AWS ECS${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --provider aws --cluster my-cluster${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Deploy to GCP Cloud Run${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --provider gcp${RESET}"
-    echo ""
-    echo -e "    ${GRAY}# Deploy to Kubernetes${RESET}"
-    echo -e "    ${WHITE}shipctl my-service --orchestrator kubernetes${RESET}"
-    echo ""
-    echo -e "${BOLD}${YELLOW}CONFIG LOCATIONS${RESET} (in order of priority)"
-    echo -e "    1. ${CYAN}--config FILE${RESET}           Custom path via flag"
-    echo -e "    2. ${CYAN}./deploy.env${RESET}            Per-project config"
-    echo -e "    3. ${CYAN}~/.config/shipctl/${RESET}      User global config"
-    echo -e "    4. ${CYAN}/etc/shipctl/${RESET}           System-wide config (Linux)"
-    echo -e "    5. ${CYAN}DEPLOY_ROOT/config/${RESET}     Installation default"
-    echo ""
-    echo -e "${BOLD}${YELLOW}ENVIRONMENT${RESET}"
-    echo -e "    ${CYAN}DOCKERHUB_USERNAME${RESET}  DockerHub username ${RED}(required)${RESET}"
-    echo -e "    ${CYAN}DOCKERHUB_PASSWORD${RESET}  DockerHub password/token ${RED}(required)${RESET}"
-    echo ""
-    echo -e "    ${GRAY}Configure credentials in .env file or export as environment variables.${RESET}"
-    echo ""
-}
-
-#------------------------------------------------------------------------------
-# Show version
-#------------------------------------------------------------------------------
-show_version() {
-    echo "shipctl version ${VERSION}"
-}
-
-#------------------------------------------------------------------------------
-# Helper: Convert string to uppercase (bash 3.x compatible)
-#------------------------------------------------------------------------------
-to_upper() {
-    echo "$1" | tr '[:lower:]' '[:upper:]' | tr '-' '_'
-}
-
-#------------------------------------------------------------------------------
-# List available services
-#------------------------------------------------------------------------------
-list_available_services() {
-    local project_name="${PROJECT_NAME:-Deploy CLI}"
-    print_header "${project_name} - AVAILABLE SERVICES"
-    
-    local config_file="${DEPLOY_ROOT}/config/services.env"
-    
-    if [[ ! -f "$config_file" ]]; then
-        log_error "Configuration file not found: $config_file"
-        log_info "Please copy config/services.env.template to config/services.env and configure it."
-        exit 1
-    fi
-    
-    source "$config_file"
-    
-    echo -e "${BOLD}Services:${RESET}"
-    echo ""
-    
-    IFS=',' read -ra services <<< "$SERVICES"
-    for service in "${services[@]}"; do
-        local upper_service
-        upper_service=$(to_upper "$service")
-        local image_var="${upper_service}_IMAGE"
-        local image="${!image_var:-unknown}"
-        
-        printf "  ${GREEN}%-20s${RESET} %s\n" "$service" "$image"
-    done
-    
-    echo ""
-    echo -e "${GRAY}Use: shipctl <service> to deploy${RESET}"
-}
-
-#------------------------------------------------------------------------------
-# Resolve configuration file path
-# Priority: 1. --config flag  2. ./deploy.env  3. ~/.config/shipctl/  
-#          4. /etc/shipctl/ (system-wide)  5. DEPLOY_ROOT/config/
-#------------------------------------------------------------------------------
-resolve_config_path() {
-    local config_file=""
-    
-    # 1. Custom config via --config flag or DEPLOY_CONFIG env
-    if [[ -n "$CUSTOM_CONFIG" ]]; then
-        if [[ -f "$CUSTOM_CONFIG" ]]; then
-            echo "$CUSTOM_CONFIG"
-            return 0
-        else
-            log_error "Config file not found: $CUSTOM_CONFIG"
-            return 1
-        fi
-    fi
-    
-    # 2. Per-project config in current directory
-    if [[ -f "./deploy.env" ]]; then
-        echo "./deploy.env"
-        return 0
-    fi
-    
-    # 3. Global user config (~/.config/shipctl/)
-    if [[ -f "${CONFIG_DIR}/services.env" ]]; then
-        echo "${CONFIG_DIR}/services.env"
-        return 0
-    fi
-    
-    # 4. System-wide config (/etc/shipctl/) - for Linux servers
-    if [[ -f "/etc/shipctl/services.env" ]]; then
-        echo "/etc/shipctl/services.env"
-        return 0
-    fi
-    
-    # 5. Default: DEPLOY_ROOT/config (for development/manual installs)
-    if [[ -f "${DEPLOY_ROOT}/config/services.env" ]]; then
-        echo "${DEPLOY_ROOT}/config/services.env"
-        return 0
-    fi
-    
-    # No config found
-    return 1
 }
 
 #------------------------------------------------------------------------------
 # Load configuration
 #------------------------------------------------------------------------------
 load_config() {
-    local config_file
-    config_file=$(resolve_config_path)
-    
-    if [[ $? -ne 0 ]] || [[ -z "$config_file" ]]; then
-        log_error "No configuration file found"
-        echo ""
-        echo "Create a config file in one of these locations:"
-        echo "  1. ./deploy.env                       (per-project)"
-        echo "  2. ${CONFIG_DIR}/services.env         (user global)"
-        echo "  3. /etc/shipctl/services.env          (system-wide)"
-        echo ""
-        echo "Or run: shipctl init"
-        exit 1
+    [[ "$CONFIG_LOADED" == "true" ]] && return 0
+
+    # Load secrets first
+    secrets_load
+
+    # Try new YAML config
+    if config_load "$CUSTOM_CONFIG" 2>/dev/null; then
+        CONFIG_LOADED=true
+        export_deprecated_vars
+        return 0
     fi
-    
-    local config_dir
-    config_dir=$(dirname "$config_file")
-    
-    # Load main .env if exists (check multiple locations)
-    local env_file=""
-    if [[ -f "${config_dir}/.env" ]]; then
-        env_file="${config_dir}/.env"
-    elif [[ -f "./.env" ]]; then
-        env_file="./.env"
-    elif [[ -f "${DEPLOY_ROOT}/.env" ]]; then
-        env_file="${DEPLOY_ROOT}/.env"
+
+    # Fall back to old deploy.env
+    local config_file=""
+    if [[ -n "$CUSTOM_CONFIG" ]]; then
+        config_file="$CUSTOM_CONFIG"
+    elif [[ -f "./deploy.env" ]]; then
+        config_file="./deploy.env"
+    elif [[ -f "${CONFIG_DIR}/services.env" ]]; then
+        config_file="${CONFIG_DIR}/services.env"
     fi
-    
-    if [[ -n "$env_file" ]]; then
-        log_info "Loading credentials from $(basename "$env_file")"
-        load_env_file "$env_file"
+
+    if [[ -n "$config_file" ]] && [[ -f "$config_file" ]]; then
+        source "$config_file"
+        CONFIG_LOADED=true
+        return 0
     fi
-    
-    # Load environment-specific .env if exists
-    local env_specific_file="${config_dir}/.env.${ENVIRONMENT}"
-    if [[ -f "$env_specific_file" ]]; then
-        log_info "Loading environment: ${ENVIRONMENT}"
-        load_env_file "$env_specific_file"
-    fi
-    
-    log_info "Using config: $config_file"
-    source "$config_file"
+
+    return 1
 }
 
 #------------------------------------------------------------------------------
-# Get service configuration
+# Export deprecated variables for backward compatibility
 #------------------------------------------------------------------------------
-get_service_var() {
-    local service="$1"
-    local var_suffix="$2"
-    
-    local upper_service
-    upper_service=$(to_upper "$service")
-    local var_name="${upper_service}_${var_suffix}"
-    
-    echo "${!var_name:-}"
+export_deprecated_vars() {
+    export PROJECT_NAME="$(config_get_project)"
+    export ORCHESTRATOR="$(config_get_orchestrator)"
+    export CLOUD_PROVIDER="$(config_get_provider)"
+    export REMOTE_HOST="$(config_get_remote_host)"
+    export REMOTE_USER="$(config_get_remote_user)"
+    export REMOTE_COMPOSE_DIR="$(config_get_compose_dir)"
+    export DOCKER_REGISTRY="$(config_get_registry)"
+    export DOCKER_REGISTRY_USERNAME="$(config_get_registry_username)"
 }
 
 #------------------------------------------------------------------------------
-# Deploy a single service
+# Get services list
+#------------------------------------------------------------------------------
+get_services_list() {
+    load_config || return 1
+
+    local services
+    services=$(config_get_services)
+    [[ -z "$services" ]] && services="${SERVICES:-}"
+    echo "$services"
+}
+
+#------------------------------------------------------------------------------
+# List available services
+#------------------------------------------------------------------------------
+list_services() {
+    load_config || {
+        echo -e "${YELLOW}No configuration found. Run 'shipctl setup' to get started.${RESET}"
+        return 1
+    }
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Available Services ━━━${RESET}"
+    echo ""
+
+    local services
+    services=$(get_services_list)
+
+    if [[ -z "$services" ]]; then
+        echo -e "${GRAY}No services configured.${RESET}"
+        return 0
+    fi
+
+    printf "%-20s %-40s\n" "SERVICE" "IMAGE"
+    printf "%-20s %-40s\n" "──────────────" "─────────────────────────────────────"
+
+    for service in $services; do
+        local image
+        image=$(config_get_service_image "$service")
+        [[ -z "$image" ]] && image=$(compose_detect_image "docker-compose.yml" "$service" 2>/dev/null)
+        [[ -z "$image" ]] && image="N/A"
+        printf "%-20s %-40s\n" "$service" "$image"
+    done
+
+    echo ""
+    echo -e "${GRAY}Deploy with: ${CYAN}shipctl <service>${RESET}"
+}
+
+#------------------------------------------------------------------------------
+# Setup wizard
+#------------------------------------------------------------------------------
+cmd_setup() {
+    source "${DEPLOY_ROOT}/lib/wizard.sh"
+    run_wizard
+}
+
+#------------------------------------------------------------------------------
+# Initialize config
+#------------------------------------------------------------------------------
+cmd_init() {
+    echo ""
+    echo -e "${BOLD}shipctl initialization${RESET}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo ""
+
+    # Detect docker-compose
+    local compose_file=""
+    if [[ -f "docker-compose.yml" ]]; then
+        compose_file="docker-compose.yml"
+    elif [[ -f "docker-compose.yaml" ]]; then
+        compose_file="docker-compose.yaml"
+    fi
+
+    if [[ -n "$compose_file" ]]; then
+        echo -e "${GREEN}✓${RESET} Found $compose_file"
+        local services
+        services=$(grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | head -10)
+        echo -e "${GREEN}✓${RESET} Detected services: ${CYAN}${services}${RESET}"
+        echo ""
+    fi
+
+    # Generate config
+    echo -e "${BOLD}Creating shipctl.yaml...${RESET}"
+
+    local project_name="${PWD##*/}"
+    local services_line=""
+
+    if [[ -n "$services" ]]; then
+        services_line="# services:"
+        while IFS= read -r svc; do
+            [[ -z "$svc" ]] && continue
+            services_line+=$'\n'"#   - $svc"
+        done <<< "$services"
+    fi
+
+    cat > "shipctl.yaml" <<EOF
+# shipctl.yaml - Deployment Configuration
+project: ${project_name}
+
+deploy:
+  method: local
+  compose_dir: .
+  orchestrator: compose
+
+registry:
+  url: docker.io
+
+${services_line}
+EOF
+
+    echo -e "${GREEN}✓${RESET} Created: shipctl.yaml"
+
+    # Generate .env.example
+    secrets_generate_template ".env.example"
+
+    echo ""
+    echo -e "${BOLD}Next steps:${RESET}"
+    echo -e "  ${CYAN}1.${RESET} Add credentials: ${CYAN}cp .env.example .env && nano .env${RESET}"
+    echo -e "  ${CYAN}2.${RESET} Deploy: ${CYAN}shipctl${RESET}"
+    echo ""
+}
+
+#------------------------------------------------------------------------------
+# Deploy single service (returns 0 on success, 1 on failure)
 #------------------------------------------------------------------------------
 deploy_service() {
     local service="$1"
     local tag="$2"
-    
-    # Get service config
-    local image
-    image=$(get_service_var "$service" "IMAGE")
-    local service_name
-    service_name=$(get_service_var "$service" "SERVICE_NAME")
-    local container_name
-    container_name=$(get_service_var "$service" "CONTAINER_NAME")
-    local directory
-    directory=$(get_service_var "$service" "DIRECTORY")
-    local git_url
-    git_url=$(get_service_var "$service" "GIT_URL")
-    local git_ref
-    git_ref=$(get_service_var "$service" "GIT_REF")
-    local git_subdir
-    git_subdir=$(get_service_var "$service" "GIT_SUBDIR")
-    local build_args_str
-    build_args_str=$(get_service_var "$service" "BUILD_ARGS")
-    local env_file
-    env_file=$(get_service_var "$service" "ENV_FILE")
-    local health_type
-    health_type=$(get_service_var "$service" "HEALTH_TYPE")
-    local health_port
-    health_port=$(get_service_var "$service" "HEALTH_PORT")
-    local health_path
-    health_path=$(get_service_var "$service" "HEALTH_PATH")
-    
-    # Validate config
-    if [[ -z "$image" || -z "$service_name" ]]; then
-        log_error "Service '$service' not properly configured"
-        return 1
-    fi
-    
-    # Resolve build directory
-    if [[ -n "$directory" ]]; then
-        if [[ "$directory" != /* ]]; then
-            directory=$(cd "${DEPLOY_ROOT}" && cd "${directory}" 2>/dev/null && pwd)
-            if [[ -z "$directory" ]]; then
-                directory="${DEPLOY_ROOT}/${directory}"
-            fi
-        fi
-    elif [[ -n "$git_url" ]]; then
-        local git_result
-        git_result=$(prepare_git_repo "$service" "$git_url" "$git_ref" "$git_subdir")
-        if [[ $? -ne 0 ]]; then
-            log_error "Failed to prepare Git repository"
-            return 1
-        fi
-        directory="$git_result"
-    else
-        directory="${DEPLOY_ROOT}"
-    fi
-    
-    print_section "DEPLOYING: ${service}"
-    
-    # Determine deployment mode
-    local is_cloud=false
-    if provider_is_cloud "$CLOUD_PROVIDER"; then
-        is_cloud=true
-    fi
-    
-    print_status "Image" "$image"
-    print_status "Tag" "$tag"
-    print_status "Service" "$service_name"
-    if [[ "$is_cloud" == "true" ]]; then
-        print_status "Provider" "$CLOUD_PROVIDER" "$CYAN"
-        print_status "Registry" "$(provider_get_registry_url "$CLOUD_PROVIDER")"
-    else
-        print_status "Orchestrator" "$ORCHESTRATOR" "$BLUE"
-        if [[ "$LOCAL_MODE" == "true" ]]; then
-            print_status "Mode" "LOCAL (no SSH)" "$GREEN"
-        else
-            print_status "Mode" "REMOTE via SSH" "$CYAN"
-        fi
-    fi
-    
-    echo ""
-    
-    # Dry-run mode
-    if [[ "$DRY_RUN" == "true" ]]; then
-        echo -e "${MAGENTA}⚡ DRY-RUN MODE - No changes will be made${RESET}"
-        echo ""
-        
-        if [[ "$SKIP_BUILD" != "true" ]]; then
-            if [[ "$is_cloud" == "true" ]]; then
-                # Dry run for cloud build/push
-                echo "[DRY-RUN] Build & Push to Cloud Registry"
-            else
-                docker_build_dry_run "$image" "$tag" "$directory" "Dockerfile"
-            fi
-        fi
-        
-        if [[ "$SKIP_DEPLOY" != "true" ]]; then
-            if [[ "$is_cloud" == "true" ]]; then
-                case "$CLOUD_PROVIDER" in
-                    aws) aws_deploy_dry_run "$image" "$tag" "$service_name" "$CLUSTER_NAME" ;;
-                    gcp) gcp_deploy_dry_run "$image" "$tag" "$service_name" ;;
-                    azure) azure_deploy_dry_run "$image" "$tag" "$container_name" ;;
-                    alibaba) alibaba_deploy_dry_run "$image" "$tag" "$container_name" ;;
-                esac
-            else
-                orchestrator_deploy_dry_run "$image" "$tag" "$service_name" "$REMOTE_COMPOSE_DIR" "$STACK_NAME"
-            fi
-        fi
-        return 0
-    fi
-    
-    # Pre-flight checks
-    if [[ "$SKIP_CHECKS" != "true" ]]; then
-        if ! run_preflight_checks "$directory" "false" "$git_url"; then
-            log_error "Pre-flight checks failed"
-            return 1
-        fi
-    fi
-    
-    # Confirmation
-    if [[ "$SKIP_CONFIRM" != "true" && "$ENVIRONMENT" == "production" ]]; then
-        echo ""
-        echo -e "${YELLOW}${ICON_WARN}${RESET} ${BOLD}You are deploying to PRODUCTION${RESET}"
-        if ! confirm "Continue with deployment?"; then
-            log_info "Deployment cancelled"
-            return 0
-        fi
-    fi
-    
+    local output_file="${3:-}"  # For parallel mode
+
+    load_config || return 1
+
     local start_time
     start_time=$(date +%s)
-    
-    # Authenticate Provider / Registry
-    if [[ "$SKIP_BUILD" != "true" || "$is_cloud" == "true" ]]; then
-        if [[ "$is_cloud" == "true" ]]; then
-            if ! provider_registry_login "$CLOUD_PROVIDER"; then
-                log_error "Registry login failed"
-                return 1
-            fi
-        elif [[ -n "$DOCKERHUB_USERNAME" ]]; then
-            docker_login || true
-        fi
+    local result=0
+    local error_msg=""
+
+    # Get service config
+    local image dir health_type health_port health_path
+    image=$(config_get_service_image "$service")
+    dir=$(config_get_service_dir "$service")
+    health_type=$(config_get_service_health "$service")
+    health_port=$(config_get_service_health_port "$service")
+    health_path=$(config_get_service_health_path "$service")
+
+    # Fall back to compose
+    if [[ -z "$image" ]]; then
+        image=$(compose_detect_image "docker-compose.yml" "$service" 2>/dev/null)
     fi
-    
-    # Build & Push
-    if [[ "$SKIP_BUILD" != "true" ]]; then
-        print_section "BUILD & PUSH"
-        
-        # Load service-specific env file
-        if [[ -n "$env_file" && -f "${directory}/${env_file}" ]]; then
-            log_info "Loading build environment from ${env_file}"
-            load_env_file "${directory}/${env_file}"
-        fi
-        
-        # Parse build args
-        local build_args=()
-        if [[ -n "$build_args_str" ]]; then
-            IFS=',' read -ra arg_names <<< "$build_args_str"
-            for arg_name in "${arg_names[@]}"; do
-                arg_name=$(echo "$arg_name" | xargs)
-                local arg_value="${!arg_name:-}"
-                if [[ -n "$arg_value" ]]; then
-                    build_args+=("${arg_name}=${arg_value}")
-                fi
-            done
-        fi
-        
-        # Build image
-        if ! docker_build "$image" "$tag" "$directory" "Dockerfile" "${build_args[@]}"; then
-            log_error "Build failed"
-            return 1
-        fi
-        
-        # Push image
-        if [[ "$is_cloud" == "true" ]]; then
-            # Push to Cloud Registry
-            if ! provider_push_image "$CLOUD_PROVIDER" "$image" "$image" "$tag"; then
-                log_error "Push to provider registry failed"
-                return 1
-            fi
+    [[ -z "$image" ]] && image="$service"
+
+    echo ""
+    echo -e "${BOLD}━━━ Deploying: ${service} ━━━${RESET}"
+    echo -e "  Image: ${image}:${tag}"
+    echo -e "  Dir:   ${dir:-.}"
+
+    # Dry run
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${MAGENTA}  ⚡ DRY-RUN${RESET}"
+        return 0
+    fi
+
+    # Build
+    echo -e "${GRAY}  Building...${RESET}"
+    if ! docker_build "$image" "$tag" "${dir:-.}" 2>/dev/null; then
+        error_msg="Build failed"
+        result=1
+    fi
+
+    # Push
+    if [[ $result -eq 0 ]]; then
+        echo -e "${GRAY}  Pushing...${RESET}"
+        if [[ -n "$DOCKER_REGISTRY" && "$DOCKER_REGISTRY" != "docker.io" ]]; then
+            provider_push_image "$CLOUD_PROVIDER" "$image" "$image" "$tag" 2>/dev/null || {
+                error_msg="Push failed"
+                result=1
+            }
         else
-            # Push to Docker Hub
-            if ! docker_push "$image" "$tag"; then
-                log_error "Push failed"
-                return 1
-            fi
+            docker_push "$image" "$tag" 2>/dev/null || {
+                error_msg="Push failed"
+                result=1
+            }
         fi
     fi
-    
+
     # Deploy
-    if [[ "$SKIP_DEPLOY" != "true" ]]; then
-        print_section "DEPLOY"
-        
-        if [[ "$is_cloud" == "true" ]]; then
-            # Cloud Provider Deployment
-            local deploy_args=()
-            [[ -n "$CLUSTER_NAME" ]] && deploy_args+=("$CLUSTER_NAME")
-            
-            if ! provider_deploy "$CLOUD_PROVIDER" "$image" "$tag" "$service_name" "${deploy_args[@]}"; then
-                log_error "Cloud deployment failed"
-                return 1
+    if [[ $result -eq 0 ]]; then
+        echo -e "${GRAY}  Deploying...${RESET}"
+        if [[ "$LOCAL_MODE" == "true" ]]; then
+            cd "${REMOTE_COMPOSE_DIR:-.}" || {
+                error_msg="Directory not found"
+                result=1
+            }
+            if [[ $result -eq 0 ]]; then
+                docker compose pull "$service" 2>/dev/null || true
+                docker compose up -d --no-deps "$service" 2>/dev/null || {
+                    error_msg="Deploy failed"
+                    result=1
+                }
             fi
-            
         else
-            # Orchestrator Deployment (Compose / Swarm)
-            if [[ "$LOCAL_MODE" == "true" ]]; then
-                # Run orchestrator locally
-                if ! orchestrator_deploy "$ORCHESTRATOR" "$image" "$tag" "$service_name" "$REMOTE_COMPOSE_DIR" "$STACK_NAME"; then
-                    log_error "Local orchestration failed"
-                    return 1
-                fi
-            else
-                # Run remotely via SSH
-                if ! ssh_deploy "$REMOTE_HOST" "$REMOTE_USER" "$REMOTE_COMPOSE_DIR" "$SSH_KEY" \
-                               "$image" "$tag" "$service_name" "$container_name" "$ORCHESTRATOR" "$STACK_NAME"; then
-                    log_error "Remote deployment failed"
-                    return 1
-                fi
-            fi
-            
-            # Health Check (only for orchestrator mode, cloud providers handle their own health)
-            if [[ -n "$health_type" && -n "$health_port" ]]; then
-                print_section "HEALTH CHECK"
-                
-                if [[ "$LOCAL_MODE" == "true" ]]; then
-                    case "$health_type" in
-                        http) local_health_check_http "$health_port" "${health_path:-/health}" 30 || true ;;
-                        tcp)  local_health_check_tcp "$health_port" 30 || true ;;
-                    esac
-                else
-                    case "$health_type" in
-                        http) ssh_health_check_http "$REMOTE_HOST" "$REMOTE_USER" "$SSH_KEY" "$health_port" "${health_path:-/health}" 30 "$container_name" || true ;;
-                        tcp)  ssh_health_check_tcp "$REMOTE_HOST" "$REMOTE_USER" "$SSH_KEY" "$health_port" 30 || true ;;
-                    esac
-                fi
-            fi
+            ssh -o BatchMode=yes \
+                "${REMOTE_USER}@${REMOTE_HOST}" \
+                "cd '${REMOTE_COMPOSE_DIR:-.}' && docker compose pull ${service} && docker compose up -d --no-deps ${service}" 2>/dev/null || {
+                error_msg="Deploy failed"
+                result=1
+            }
         fi
     fi
-    
+
     local end_time
     end_time=$(date +%s)
     local duration=$((end_time - start_time))
-    
-    echo ""
-    log_done "Deployment completed in $(relative_time $duration)"
-    
-    return 0
+
+    # Record
+    if [[ $result -eq 0 ]]; then
+        echo -e "${GREEN}  ✓ Deployed${RESET} (${duration}s)"
+        history_record "$service" "success" "$ENVIRONMENT" "${image}:${tag}" "$duration"
+    else
+        echo -e "${RED}  ✗ Failed: ${error_msg}${RESET}"
+        history_record "$service" "failure" "$ENVIRONMENT" "${image}:${tag}" "$duration"
+    fi
+
+    # Write result to file if specified (for parallel mode)
+    if [[ -n "$output_file" ]]; then
+        echo "$result:$service:$error_msg" > "$output_file"
+    fi
+
+    return $result
 }
 
 #------------------------------------------------------------------------------
-# Rollback a service
+# Rollback single service
 #------------------------------------------------------------------------------
 rollback_service() {
     local service="$1"
-    
-    # Get service config
-    local image
-    image=$(get_service_var "$service" "IMAGE")
-    local service_name
-    service_name=$(get_service_var "$service" "SERVICE_NAME")
-    local container_name
-    container_name=$(get_service_var "$service" "CONTAINER_NAME")
-    
-    # Get rollback tag
-    local rollback_tag=""
-    local backup_file="${DEPLOY_ROOT}/.deploy-backups/${service}.last"
-    
-    if [[ -f "$backup_file" ]]; then
-        rollback_tag=$(cat "$backup_file")
-    fi
-    
-    if [[ -z "$rollback_tag" ]]; then
-        log_error "No previous version found for rollback"
-        log_info "Backup file not found: $backup_file"
+    local version="${2:-1}"  # 1 = most recent
+
+    load_config || return 1
+
+    echo ""
+    echo -e "${BOLD}━━━ Rollback: ${service} ━━━${RESET}"
+
+    # Show rollback history
+    rollback_show "$service"
+
+    # Get the version to rollback to
+    local rollback_target
+    rollback_target=$(rollback_get "$service" "$version")
+
+    if [[ -z "$rollback_target" ]]; then
+        echo -e "${RED}No version ${version} found for ${service}${RESET}"
         return 1
     fi
-    
-    print_section "ROLLBACK: ${service}"
-    
-    print_status "Image" "$image"
-    print_status "Rollback to" "$rollback_tag" "$YELLOW"
-    print_status "Service" "$service_name"
-    
-    echo ""
-    
+
     if [[ "$DRY_RUN" == "true" ]]; then
-        echo -e "${MAGENTA}⚡ DRY-RUN MODE - No changes will be made${RESET}"
-        ssh_deploy_dry_run "$REMOTE_HOST" "$REMOTE_COMPOSE_DIR" "$image" "$rollback_tag" "$service_name"
+        echo -e "${MAGENTA}  ⚡ DRY-RUN - Would rollback to ${rollback_target}${RESET}"
         return 0
     fi
-    
-    if [[ "$SKIP_CONFIRM" != "true" ]]; then
-        if ! confirm "Rollback to ${rollback_tag}?"; then
-            log_info "Rollback cancelled"
-            return 0
-        fi
-    fi
-    
+
+    echo -e "${YELLOW}  Rolling back to: ${rollback_target}${RESET}"
+
+    # Parse image and tag
+    local image tag
+    image="${rollback_target%%:*}"
+    tag="${rollback_target#*:}"
+
+    local start_time
+    start_time=$(date +%s)
+
     if [[ "$LOCAL_MODE" == "true" ]]; then
-        # Local rollback (no SSH)
-        if ! local_rollback "$REMOTE_COMPOSE_DIR" "$image" "$rollback_tag" "$service_name" "$container_name"; then
-            log_error "Local rollback failed"
+        cd "${REMOTE_COMPOSE_DIR:-.}" || return 1
+        docker compose pull "$service" 2>/dev/null || true
+        docker compose up -d "$service" 2>/dev/null || {
+            echo -e "${RED}  ✗ Rollback failed${RESET}"
             return 1
-        fi
+        }
     else
-        # Remote rollback via SSH
-        if ! ssh_rollback "$REMOTE_HOST" "$REMOTE_USER" "$REMOTE_COMPOSE_DIR" "$SSH_KEY" \
-                         "$image" "$rollback_tag" "$service_name" "$container_name"; then
-            log_error "Rollback failed"
+        ssh -o BatchMode=yes \
+            "${REMOTE_USER}@${REMOTE_HOST}" \
+            "cd '${REMOTE_COMPOSE_DIR:-.}' && docker compose pull ${service} && docker compose up -d ${service}" 2>/dev/null || {
+            echo -e "${RED}  ✗ Rollback failed${RESET}"
             return 1
-        fi
+        }
     fi
-    
-    log_done "Rollback completed: ${image}:${rollback_tag}"
+
+    local end_time
+    end_time=$(date +%s)
+    local duration=$((end_time - start_time))
+
+    echo -e "${GREEN}  ✓ Rolled back${RESET} (${duration}s)"
+    history_record "$service" "rollback" "$ENVIRONMENT" "$rollback_target" "$duration"
+
     return 0
 }
 
 #------------------------------------------------------------------------------
-# Initialize configuration
+# Deploy multiple services in parallel
 #------------------------------------------------------------------------------
-cmd_init() {
-    local target_dir="."
-    local target_file="deploy.env"
-    local global_mode=false
-    
+deploy_parallel() {
+    local services=("$@")
+    local tag="$1"
+    local max_jobs="${PARALLEL_JOBS:-4}"
+
     echo ""
-    echo -e "${BOLD}shipctl - Configuration Setup${RESET}"
-    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo -e "${BOLD}${CYAN}━━━ Parallel Deployment ━━━${RESET}"
+    echo -e "  Services: ${services[*]}"
+    echo -e "  Parallel jobs: ${max_jobs}"
     echo ""
-    
-    # Check if config already exists
-    if [[ -f "./${target_file}" ]]; then
-        log_warn "Config already exists: ./${target_file}"
-        if ! confirm "Overwrite existing config?"; then
-            log_info "Cancelled"
-            return 0
+
+    # Create temp directory for results
+    local temp_dir
+    temp_dir=$(mktemp -d)
+    trap "rm -rf $temp_dir" RETURN
+
+    # Deploy in parallel
+    local pids=()
+    local i=0
+
+    for service in "${services[@]}"; do
+        # Wait if we've hit max jobs
+        while [[ ${#pids[@]} -ge $max_jobs ]]; do
+            for j in "${!pids[@]}"; do
+                if ! kill -0 "${pids[$j]}" 2>/dev/null; then
+                    unset 'pids[j]'
+                fi
+            done
+            pids=("${pids[@]}")
+            sleep 0.5
+        done
+
+        # Start deployment
+        local output_file="${temp_dir}/${service}.result"
+        (
+            deploy_service "$service" "$tag" "$output_file"
+        ) &
+        pids+=($!)
+    done
+
+    # Wait for all to complete
+    for pid in "${pids[@]}"; do
+        wait "$pid" 2>/dev/null || true
+    done
+
+    # Collect results
+    echo ""
+    echo -e "${BOLD}━━━ Results ━━━${RESET}"
+
+    local failed=0
+    for service in "${services[@]}"; do
+        local result_file="${temp_dir}/${service}.result"
+        if [[ -f "$result_file" ]]; then
+            local line
+            line=$(cat "$result_file")
+            local result svc error_msg
+            IFS=':' read -r result svc error_msg <<< "$line"
+
+            if [[ "$result" == "0" ]]; then
+                echo -e "  ${GREEN}✓${RESET} $service"
+            else
+                echo -e "  ${RED}✗${RESET} $service: $error_msg"
+                ((failed++)) || true
+            fi
+        else
+            echo -e "  ${RED}✗${RESET} $service: no result"
+            ((failed++)) || true
         fi
+    done
+
+    echo ""
+    if ((failed > 0)); then
+        echo -e "${RED}${failed} service(s) failed${RESET}"
+        return 1
+    else
+        echo -e "${GREEN}All services deployed successfully!${RESET}"
+        return 0
     fi
-    
-    # Create config from template
-    local template="${DEPLOY_ROOT}/config/services.env.template"
-    
-    if [[ ! -f "$template" ]]; then
-        log_error "Template not found: $template"
+}
+
+#------------------------------------------------------------------------------
+# GitOps commands
+#------------------------------------------------------------------------------
+cmd_gitops() {
+    local action="${1:-}"
+
+    load_config || {
+        log_error "No configuration found"
+        return 1
+    }
+
+    case "$action" in
+        init|"")
+            gitops_init_project
+            ;;
+        diff)
+            gitops_diff
+            ;;
+        sync)
+            shift
+            local dry_run="false"
+            [[ "${1:-}" == "--dry-run" ]] && dry_run="true"
+            gitops_sync "$dry_run"
+            ;;
+        watch)
+            shift
+            local interval="${1:-60}"
+            gitops_watch "$interval"
+            ;;
+        generate)
+            shift
+            gitops_generate_desired "$1"
+            ;;
+        capture)
+            gitops_capture_actual
+            ;;
+        drift)
+            gitops_detect_drift
+            ;;
+        *)
+            echo ""
+            echo -e "${BOLD}${CYAN}shipctl gitops${RESET} - GitOps Commands"
+            echo ""
+            echo -e "${BOLD}USAGE${RESET}"
+            echo -e "    ${GREEN}shipctl gitops init${RESET}      Initialize GitOps"
+            echo -e "    ${GREEN}shipctl gitops diff${RESET}      Show drift report"
+            echo -e "    ${GREEN}shipctl gitops sync${RESET}       Sync to desired state"
+            echo -e "    ${GREEN}shipctl gitops sync --dry-run${RESET}  Preview sync"
+            echo -e "    ${GREEN}shipctl gitops watch${RESET}       Continuous sync (Ctrl+C to stop)"
+            echo -e "    ${GREEN}shipctl gitops watch 30${RESET}    Watch every 30 seconds"
+            echo -e "    ${GREEN}shipctl gitops generate${RESET}    Generate desired state"
+            echo -e "    ${GREEN}shipctl gitops capture${RESET}     Capture actual state"
+            echo -e "    ${GREEN}shipctl gitops drift${RESET}       Detect drift"
+            echo ""
+            ;;
+    esac
+}
+
+#------------------------------------------------------------------------------
+# Show status
+#------------------------------------------------------------------------------
+cmd_status() {
+    local service="${1:-}"
+
+    load_config || {
+        log_error "No configuration found"
+        return 1
+    }
+
+    print_header "DEPLOYMENT STATUS"
+
+    if [[ -z "$service" ]]; then
+        local services
+        services=$(get_services_list)
+        for svc in $services; do
+            echo ""
+            echo -e "${BOLD}${CYAN}━━━ ${svc} ━━━${RESET}"
+            cmd_status "$svc"
+        done
+        return 0
+    fi
+
+    # Show rollback history
+    rollback_show "$service"
+}
+
+#------------------------------------------------------------------------------
+# Show logs
+#------------------------------------------------------------------------------
+cmd_logs() {
+    local service="${1:-}"
+    local lines="${2:-50}"
+
+    load_config || {
+        log_error "No configuration found"
+        return 1
+    }
+
+    if [[ -z "$service" ]]; then
+        log_error "Usage: shipctl logs <service> [lines]"
         return 1
     fi
-    
-    # Copy template
-    cp "$template" "./${target_file}"
-    
-    log_success "Created: ./${target_file}"
+
+    print_header "LOGS: ${service}"
+
+    if [[ "$LOCAL_MODE" == "true" ]]; then
+        docker logs --tail="$lines" "$service" 2>&1
+    else
+        ssh -o BatchMode=yes \
+            "${REMOTE_USER}@${REMOTE_HOST}" \
+            "docker logs --tail=${lines} ${service}" 2>&1
+    fi
+}
+
+#------------------------------------------------------------------------------
+# Cluster commands
+#------------------------------------------------------------------------------
+cmd_cluster() {
+    local action="${1:-}"
+    local name="${2:-}"
+
+    clusters_init
+
+    case "$action" in
+        add)
+            shift
+            clusters_add "$@"
+            ;;
+        remove|rm)
+            clusters_remove "$name"
+            ;;
+        list|ls)
+            clusters_list
+            ;;
+        switch|use)
+            clusters_switch "$name"
+            ;;
+        current)
+            local current
+            current=$(clusters_current)
+            if [[ -n "$current" ]]; then
+                echo "Current cluster: $current"
+            else
+                echo "No cluster selected"
+            fi
+            ;;
+        status)
+            clusters_status "$name"
+            ;;
+        export)
+            clusters_export "$name"
+            ;;
+        "")
+            clusters_status
+            ;;
+        *)
+            echo ""
+            echo -e "${BOLD}${CYAN}shipctl cluster${RESET} - Multi-Cluster Management"
+            echo ""
+            echo -e "${BOLD}USAGE${RESET}"
+            echo -e "    ${GREEN}shipctl cluster${RESET}              Show cluster status"
+            echo -e "    ${GREEN}shipctl cluster list${RESET}          List all clusters"
+            echo -e "    ${GREEN}shipctl cluster add${RESET}           Add a cluster"
+            echo -e "    ${GREEN}shipctl cluster add <name>${RESET}    Add with name"
+            echo -e "    ${GREEN}shipctl cluster remove <name>${RESET} Remove a cluster"
+            echo -e "    ${GREEN}shipctl cluster switch <name>${RESET} Switch to cluster"
+            echo -e "    ${GREEN}shipctl cluster status${RESET}        Show cluster health"
+            echo -e "    ${GREEN}shipctl cluster export <name>${RESET} Export kubeconfig"
+            echo ""
+            ;;
+    esac
+}
+
+#------------------------------------------------------------------------------
+# Scale service
+#------------------------------------------------------------------------------
+cmd_scale() {
+    local service="$1"
+    local replicas="${2:-}"
+
+    if [[ -z "$service" ]] || [[ -z "$replicas" ]]; then
+        echo ""
+        echo -e "${BOLD}${CYAN}shipctl scale${RESET} - Scale Service Replicas"
+        echo ""
+        echo -e "${BOLD}USAGE${RESET}"
+        echo -e "    ${GREEN}shipctl scale${RESET} ${CYAN}<service>${RESET} ${GRAY}<replicas>${RESET}"
+        echo ""
+        echo -e "${BOLD}EXAMPLES${RESET}"
+        echo -e "    ${CYAN}shipctl scale frontend 3${RESET}     Scale frontend to 3 replicas"
+        echo -e "    ${CYAN}shipctl --scale 5 backend${RESET}      Scale backend to 5 replicas"
+        echo ""
+        return 1
+    fi
+
     echo ""
-    echo -e "${BOLD}Next steps:${RESET}"
+    echo -e "${BOLD}━━━ Scaling: ${service} ━━━${RESET}"
+    echo -e "  Replicas: ${replicas}"
+
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${MAGENTA}  ⚡ DRY-RUN${RESET}"
+        return 0
+    fi
+
+    local orchestrator
+    orchestrator=$(config_get_orchestrator 2>/dev/null || echo "compose")
+
+    case "$orchestrator" in
+        compose)
+            if [[ "$LOCAL_MODE" == "true" ]]; then
+                docker compose up -d --scale "${service}=${replicas}" 2>/dev/null || {
+                    log_error "Failed to scale $service"
+                    return 1
+                }
+            else
+                ssh -o BatchMode=yes "${REMOTE_USER}@${REMOTE_HOST}" \
+                    "cd '${REMOTE_COMPOSE_DIR:-.}' && docker compose up -d --scale ${service}=${replicas}" 2>/dev/null || {
+                    log_error "Failed to scale $service"
+                    return 1
+                }
+            fi
+            ;;
+        kubernetes|k8s)
+            kubectl scale deployment/"$service" --replicas="$replicas" 2>/dev/null || {
+                log_error "Failed to scale $service"
+                return 1
+            }
+            ;;
+        swarm)
+            docker service scale "${service}=${replicas}" 2>/dev/null || {
+                log_error "Failed to scale $service"
+                return 1
+            }
+            ;;
+        *)
+            log_error "Scaling not supported for orchestrator: $orchestrator"
+            return 1
+            ;;
+    esac
+
+    echo -e "${GREEN}  ✓ Scaled to ${replicas} replicas${RESET}"
+    return 0
+}
+
+#------------------------------------------------------------------------------
+# Self-diagnosis
+#------------------------------------------------------------------------------
+cmd_doctor() {
     echo ""
-    echo "  1. Edit the configuration:"
-    echo -e "     ${CYAN}nano ./${target_file}${RESET}"
+    echo -e "${BOLD}${CYAN}━━━ shipctl Doctor ━━━${RESET}"
     echo ""
-    echo "  2. Create credentials file:"
-    echo -e "     ${CYAN}cp ${DEPLOY_ROOT}/.env.template ./.env${RESET}"
-    echo -e "     ${CYAN}nano ./.env${RESET}"
+
+    local errors=0
+
+    # Version
+    echo -e "  ${CYAN}Version:${RESET} v${VERSION}"
+
+    # Shell
+    echo -e "  ${CYAN}Shell:${RESET} ${SHELL##*/} $BASH_VERSION"
+
+    # OS
+    echo -e "  ${CYAN}OS:${RESET} $(uname -s) $(uname -m)"
+
     echo ""
-    echo "  3. Run a deployment:"
-    echo -e "     ${CYAN}deploy frontend --dry-run${RESET}"
+    echo -e "${BOLD}${CYAN}━━━ Dependencies ━━━${RESET}"
     echo ""
-    
-    # Optionally create global config
-    echo -e "${GRAY}Tip: For global config, run:${RESET}"
-    echo -e "     ${CYAN}mkdir -p ${CONFIG_DIR} && cp ./${target_file} ${CONFIG_DIR}/services.env${RESET}"
+
+    # Docker
+    if command -v docker &>/dev/null; then
+        local docker_ver
+        docker_ver=$(docker --version 2>/dev/null | cut -d' ' -f3 | tr -d ',')
+        echo -e "  ${GREEN}✓${RESET} docker: $docker_ver"
+    else
+        echo -e "  ${RED}✗${RESET} docker: not found"
+        ((errors++)) || true
+    fi
+
+    # Docker Compose V2
+    if docker compose version &>/dev/null; then
+        local compose_ver
+        compose_ver=$(docker compose version --short 2>/dev/null)
+        echo -e "  ${GREEN}✓${RESET} docker compose: $compose_ver"
+    elif command -v docker-compose &>/dev/null; then
+        local compose_ver
+        compose_ver=$(docker-compose --version 2>/dev/null | cut -d' ' -f4 | tr -d ',')
+        echo -e "  ${GREEN}✓${RESET} docker-compose: $compose_ver"
+    else
+        echo -e "  ${YELLOW}⚠${RESET} docker compose: not found (compose V2 recommended)"
+    fi
+
+    # kubectl
+    if command -v kubectl &>/dev/null; then
+        local k8s_ver
+        k8s_ver=$(kubectl version --client --short 2>/dev/null | cut -d' ' -f3)
+        echo -e "  ${GREEN}✓${RESET} kubectl: $k8s_ver"
+    else
+        echo -e "  ${GRAY}─${RESET} kubectl: not installed (optional)"
+    fi
+
+    # helm
+    if command -v helm &>/dev/null; then
+        local helm_ver
+        helm_ver=$(helm version --short 2>/dev/null)
+        echo -e "  ${GREEN}✓${RESET} helm: $helm_ver"
+    else
+        echo -e "  ${GRAY}─${RESET} helm: not installed (optional)"
+    fi
+
+    # git
+    if command -v git &>/dev/null; then
+        local git_ver
+        git_ver=$(git --version 2>/dev/null | cut -d' ' -f3)
+        echo -e "  ${GREEN}✓${RESET} git: $git_ver"
+    else
+        echo -e "  ${RED}✗${RESET} git: not found"
+        ((errors++)) || true
+    fi
+
     echo ""
+    echo -e "${BOLD}${CYAN}━━━ Configuration ━━━${RESET}"
+    echo ""
+
+    # Config file
+    local config_file
+    config_file=$(config_resolve 2>/dev/null)
+    if [[ -n "$config_file" ]]; then
+        echo -e "  ${GREEN}✓${RESET} Config: $config_file"
+    else
+        echo -e "  ${YELLOW}⚠${RESET} Config: not found (run 'shipctl init' or 'shipctl setup')"
+    fi
+
+    # .env
+    if [[ -f ".env" ]]; then
+        echo -e "  ${GREEN}✓${RESET} .env: exists"
+    elif [[ -f ".env.example" ]]; then
+        echo -e "  ${YELLOW}⚠${RESET} .env: missing (copy .env.example)"
+    else
+        echo -e "  ${GRAY}─${RESET} .env: not required"
+    fi
+
+    # docker-compose.yml
+    if [[ -f "docker-compose.yml" ]] || [[ -f "docker-compose.yaml" ]]; then
+        local compose_file="docker-compose.yml"
+        [[ -f "docker-compose.yaml" ]] && compose_file="docker-compose.yaml"
+        local svc_count
+        svc_count=$(grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | wc -l | xargs)
+        echo -e "  ${GREEN}✓${RESET} Compose: $compose_file ($svc_count services)"
+    else
+        echo -e "  ${GRAY}─${RESET} Compose: not found"
+    fi
+
+    # SSH key
+    if [[ -n "$SSH_KEY" ]]; then
+        local ssh_key_expanded="${SSH_KEY/#\~/$HOME}"
+        if [[ -f "$ssh_key_expanded" ]]; then
+            echo -e "  ${GREEN}✓${RESET} SSH key: $SSH_KEY"
+        else
+            echo -e "  ${RED}✗${RESET} SSH key: not found ($SSH_KEY)"
+            ((errors++)) || true
+        fi
+    else
+        echo -e "  ${GRAY}─${RESET} SSH key: not configured"
+    fi
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Docker Status ━━━${RESET}"
+    echo ""
+
+    # Docker daemon
+    if docker info &>/dev/null; then
+        echo -e "  ${GREEN}✓${RESET} Docker daemon: running"
+
+        local containers
+        containers=$(docker ps --format '{{.Names}}' 2>/dev/null | wc -l | xargs)
+        echo -e "  ${CYAN}Containers running:${RESET} $containers"
+    else
+        echo -e "  ${RED}✗${RESET} Docker daemon: not running"
+        ((errors++)) || true
+    fi
+
+    echo ""
+    echo -e "${BOLD}${CYAN}━━━ Registry ━━━${RESET}"
+    echo ""
+
+    # Check registry connectivity
+    local registry="${DOCKER_REGISTRY:-docker.io}"
+    if [[ "$registry" == "docker.io" ]]; then
+        if curl -s --max-time 5 "https://registry.hub.docker.com/v2/" > /dev/null 2>&1; then
+            echo -e "  ${GREEN}✓${RESET} Docker Hub: reachable"
+        else
+            echo -e "  ${RED}✗${RESET} Docker Hub: unreachable"
+            ((errors++)) || true
+        fi
+    else
+        if curl -s --max-time 5 "https://$registry/v2/" > /dev/null 2>&1; then
+            echo -e "  ${GREEN}✓${RESET} Registry ($registry): reachable"
+        else
+            echo -e "  ${YELLOW}⚠${RESET} Registry ($registry): unreachable (may need login)"
+        fi
+    fi
+
+    echo ""
+
+    # Summary
+    if ((errors > 0)); then
+        echo -e "${RED}✗ ${errors} error(s) found${RESET}"
+        echo ""
+        echo -e "${YELLOW}Fix the issues above and run 'shipctl doctor' again.${RESET}"
+        return 1
+    else
+        echo -e "${GREEN}✓ All checks passed!${RESET}"
+        return 0
+    fi
 }
 
 #------------------------------------------------------------------------------
@@ -743,14 +1023,13 @@ cmd_init() {
 #------------------------------------------------------------------------------
 main() {
     local services=()
-    local deploy_all=false
-    
-    # Show help if no arguments provided
+
+    # No args = help
     if [[ $# -eq 0 ]]; then
         show_help
         exit 0
     fi
-    
+
     # Parse arguments
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -759,29 +1038,8 @@ main() {
                 exit 0
                 ;;
             -v|--version)
-                show_version
+                echo "shipctl v${VERSION}"
                 exit 0
-                ;;
-            -l|--list)
-                load_config
-                list_available_services
-                exit 0
-                ;;
-            -a|--all)
-                deploy_all=true
-                shift
-                ;;
-            -e|--env)
-                ENVIRONMENT="$2"
-                shift 2
-                ;;
-            -t|--tag)
-                CUSTOM_TAG="$2"
-                shift 2
-                ;;
-            -c|--config)
-                CUSTOM_CONFIG="$2"
-                shift 2
                 ;;
             -n|--dry-run)
                 DRY_RUN=true
@@ -791,29 +1049,37 @@ main() {
                 SKIP_CONFIRM=true
                 shift
                 ;;
-            --skip-checks)
-                SKIP_CHECKS=true
-                shift
+            -t|--tag)
+                CUSTOM_TAG="$2"
+                shift 2
                 ;;
-            --build-only)
-                SKIP_DEPLOY=true
-                shift
+            -e|--env)
+                ENVIRONMENT="$2"
+                shift 2
                 ;;
-            --deploy-only)
-                SKIP_BUILD=true
-                shift
-                ;;
-            --rollback)
-                ROLLBACK=true
-                shift
-                ;;
-            --no-logs)
-                SHOW_LOGS=false
-                shift
+            --config)
+                CUSTOM_CONFIG="$2"
+                shift 2
                 ;;
             --local)
                 LOCAL_MODE=true
                 shift
+                ;;
+            --parallel)
+                PARALLEL=true
+                shift
+                ;;
+            --watch)
+                WATCH_MODE=true
+                shift
+                ;;
+            --interval)
+                WATCH_INTERVAL="$2"
+                shift 2
+                ;;
+            --scale)
+                SCALE_REPLICAS="$2"
+                shift 2
                 ;;
             --orchestrator)
                 ORCHESTRATOR="$2"
@@ -823,30 +1089,88 @@ main() {
                 CLOUD_PROVIDER="$2"
                 shift 2
                 ;;
-            --stack)
-                STACK_NAME="$2"
+            --rollback)
+                ROLLBACK=true
+                shift
+                ;;
+            --to)
+                ROLLBACK_TO="$2"
                 shift 2
                 ;;
-            --cluster)
-                CLUSTER_NAME="$2"
+            --chart)
+                USE_HELM=true
+                HELM_CHART="$2"
                 shift 2
+                ;;
+            --release)
+                HELM_RELEASE="$2"
+                shift 2
+                ;;
+            --values)
+                HELM_VALUES="$2"
+                shift 2
+                ;;
+            --set)
+                HELM_SET="$2"
+                shift 2
+                ;;
+            --list)
+                list_services
+                exit $?
+                ;;
+            --all)
+                load_config && services=$(get_services_list)
+                shift
+                ;;
+            setup)
+                cmd_setup
+                exit $?
                 ;;
             init)
                 cmd_init
-                exit 0
+                exit $?
+                ;;
+            status)
+                shift
+                cmd_status "$@"
+                exit $?
+                ;;
+            logs)
+                shift
+                cmd_logs "$@"
+                exit $?
                 ;;
             history)
                 shift
                 history_show "$@"
-                exit 0
+                exit $?
                 ;;
-            stats)
-                history_stats
-                exit 0
+            gitops)
+                shift
+                cmd_gitops "$@"
+                exit $?
+                ;;
+            dashboard)
+                dashboard_show
+                exit $?
+                ;;
+            cluster)
+                shift
+                cmd_cluster "$@"
+                exit $?
+                ;;
+            scale)
+                shift
+                cmd_scale "$@"
+                exit $?
+                ;;
+            doctor)
+                cmd_doctor
+                exit $?
                 ;;
             -*)
                 log_error "Unknown option: $1"
-                echo "Use --help for usage information"
+                echo "Use --help for usage"
                 exit 1
                 ;;
             *)
@@ -855,84 +1179,91 @@ main() {
                 ;;
         esac
     done
-    
-    # Load configuration first (to get PROJECT_NAME)
-    load_config
-    
-    # Show header with project name
-    local project_name="${PROJECT_NAME:-Deploy CLI}"
-    print_header "${project_name} DEPLOY v${VERSION}"
-    
-    # Create backup directory
-    mkdir -p "${DEPLOY_ROOT}/.deploy-backups"
-    
-    # Validate --deploy-only requires --tag
-    if [[ "$SKIP_BUILD" == "true" && -z "$CUSTOM_TAG" ]]; then
-        log_error "--deploy-only requires --tag to be specified"
-        exit 1
-    fi
-    
-    # Get services to deploy
-    if [[ "$deploy_all" == "true" ]]; then
-        IFS=',' read -ra services <<< "$SERVICES"
-    fi
-    
-    if [[ ${#services[@]} -eq 0 ]]; then
-        log_error "No services specified"
+
+    # Load config
+    load_config || {
         echo ""
-        echo "Usage: shipctl [OPTIONS] [SERVICE...]"
-        echo "       shipctl --list    # to see available services"
-        echo "       shipctl --help    # for more information"
+        log_error "No configuration found"
+        echo ""
+        echo -e "${GRAY}Get started:${RESET}"
+        echo -e "  ${CYAN}shipctl setup${RESET}   - Interactive wizard"
+        echo -e "  ${CYAN}shipctl init${RESET}    - Quick init"
+        echo ""
+        exit 1
+    }
+
+    # Check services
+    if [[ ${#services[@]} -eq 0 ]]; then
+        log_error "No service specified"
+        echo "Usage: shipctl <service> [--all]"
         exit 1
     fi
-    
-    # Validate services
-    IFS=',' read -ra available_services <<< "$SERVICES"
-    for service in "${services[@]}"; do
-        local found=false
-        for available in "${available_services[@]}"; do
-            if [[ "$service" == "$available" ]]; then
-                found=true
-                break
-            fi
-        done
-        if [[ "$found" != "true" ]]; then
-            log_error "Unknown service: $service"
-            log_info "Available services: ${SERVICES}"
-            exit 1
-        fi
-    done
-    
+
     # Determine tag
-    local tag="${CUSTOM_TAG:-$(get_git_sha)}"
-    
-    # Show deployment info
+    local tag="${CUSTOM_TAG:-$(get_git_sha 7)}"
+
+    print_header "shipctl v${VERSION}"
     print_status "Services" "${services[*]}"
-    print_status "Environment" "$ENVIRONMENT"
     print_status "Tag" "$tag"
-    print_status "Mode" "$(if [[ "$DRY_RUN" == "true" ]]; then echo 'DRY-RUN'; elif [[ "$ROLLBACK" == "true" ]]; then echo 'ROLLBACK'; else echo 'DEPLOY'; fi)"
-    
+    print_status "Mode" "$([[ "$DRY_RUN" == "true" ]] && echo "DRY-RUN" || echo "DEPLOY")$([[ "$ROLLBACK" == "true" ]] && echo " (ROLLBACK)" || echo "")$([[ "$PARALLEL" == "true" ]] && echo " [PARALLEL]" || echo "")$([[ "$WATCH_MODE" == "true" ]] && echo " [WATCH]" || echo "")"
     echo ""
-    
-    # Deploy each service
+
+    # Watch mode
+    if [[ "$WATCH_MODE" == "true" ]]; then
+        echo -e "${YELLOW}Watching for changes every ${WATCH_INTERVAL}s...${RESET}"
+        echo -e "${GRAY}Press Ctrl+C to stop${RESET}"
+        echo ""
+
+        local last_tag=""
+        while true; do
+            local current_tag
+            current_tag=$(get_git_sha 7)
+
+            if [[ "$current_tag" != "$last_tag" && -n "$last_tag" ]]; then
+                echo ""
+                echo -e "${CYAN}━━━ Change detected: ${current_tag} ━━━${RESET}"
+                for service in "${services[@]}"; do
+                    deploy_service "$service" "$current_tag" || true
+                done
+            fi
+            last_tag="$current_tag"
+            echo -e "${GRAY}Last check: $(date '+%H:%M:%S') | Current: $current_tag${RESET}"
+            sleep "$WATCH_INTERVAL"
+        done
+    fi
+
+    # Execute
     local failed=0
-    for service in "${services[@]}"; do
-        if [[ "$ROLLBACK" == "true" ]]; then
-            rollback_service "$service" || ((failed++))
-        else
-            deploy_service "$service" "$tag" || ((failed++))
-        fi
-    done
-    
+
+    if [[ "$ROLLBACK" == "true" ]]; then
+        # Rollback mode
+        for service in "${services[@]}"; do
+            rollback_service "$service" "${ROLLBACK_TO:-1}" || ((failed++)) || true
+        done
+    elif [[ "$USE_HELM" == "true" ]]; then
+        # Helm deployment
+        for service in "${services[@]}"; do
+            helm_deploy "$service" "$HELM_CHART" "$HELM_RELEASE" \
+                "${K8S_NAMESPACE:-default}" "$HELM_VALUES" "$HELM_SET" "$DRY_RUN" \
+                || ((failed++)) || true
+        done
+    elif [[ "$PARALLEL" == "true" ]] && [[ ${#services[@]} -gt 1 ]]; then
+        # Parallel deployment
+        deploy_parallel "${services[@]}" "$tag" || ((failed++)) || true
+    else
+        # Sequential deployment
+        for service in "${services[@]}"; do
+            deploy_service "$service" "$tag" || ((failed++)) || true
+        done
+    fi
+
     # Summary
     echo ""
-    print_divider
-    
     if ((failed > 0)); then
-        log_error "Deployment completed with ${failed} error(s)"
+        log_error "Completed with ${failed} error(s)"
         exit 1
     else
-        log_done "All deployments completed successfully!"
+        log_done "All operations completed successfully!"
     fi
 }
 

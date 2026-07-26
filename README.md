@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.0.1-blue.svg?style=for-the-badge" alt="Version">
-  <img src="https://img.shields.io/badge/bash-4.0+-green.svg?style=for-the-badge&logo=gnu-bash&logoColor=white" alt="Bash">
+  <img src="https://img.shields.io/badge/version-0.0.2-blue.svg?style=for-the-badge" alt="Version">
+  <img src="https://img.shields.io/badge/bash-3.0+-green.svg?style=for-the-badge&logo=gnu-bash&logoColor=white" alt="Bash">
   <img src="https://img.shields.io/badge/docker-required-2496ED.svg?style=for-the-badge&logo=docker&logoColor=white" alt="Docker">
   <img src="https://img.shields.io/badge/license-MIT-brightgreen.svg?style=for-the-badge" alt="License">
 </p>
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  A unified, configurable CLI tool for deploying Docker-based microservices with automated pre-flight checks, multi-environment support, rollback capability, and CI/CD integration.
+  A unified, configurable CLI tool for deploying Docker-based microservices with automated pre-flight checks, multi-environment support, rollback capability, GitOps mode, service catalog, and CI/CD integration.
 </p>
 
 <p align="center">
@@ -42,6 +42,12 @@
 | 🎨 **Beautiful Output** | Colored terminal UI with status icons |
 | 🐳 **Multi-Orchestration** | Docker Compose, Docker Swarm, and Kubernetes |
 | ☁️ **Cloud Providers** | AWS ECS, GCP Cloud Run, Azure ACI, Alibaba ECI |
+| 📋 **Service Catalog** | Service registry with search and discovery |
+| 🌐 **Developer Portal** | Local web UI for deployment dashboard |
+| 🔄 **GitOps Mode** | Declarative deployments with drift detection |
+| 🔐 **RBAC** | Role-based access control with audit logging |
+| 📜 **Deployment History** | Full audit trail with history tracking |
+| 🔔 **Notifications** | Slack, Discord, Teams, and webhook support |
 
 ---
 
