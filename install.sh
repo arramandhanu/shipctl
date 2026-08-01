@@ -62,12 +62,24 @@ fi
 
 # Determine installation paths based on permissions
 USE_SUDO=""
-if [[ -w /usr/local/bin ]] || [[ $EUID -eq 0 ]]; then
-    # System-wide installation
+if [[ $EUID -eq 0 ]]; then
+    # Running as root
     BIN_DIR="${INSTALL_DIR:-/usr/local/bin}"
     SHARE_DIR="/usr/local/share/shipctl"
     COMPLETIONS_DIR="/etc/bash_completion.d"
     ZSH_COMPLETIONS_DIR="/usr/local/share/zsh/site-functions"
+elif [[ -w /usr/local/bin ]]; then
+    # Can write to /usr/local/bin
+    BIN_DIR="${INSTALL_DIR:-/usr/local/bin}"
+    SHARE_DIR="/usr/local/share/shipctl"
+    COMPLETIONS_DIR="/etc/bash_completion.d"
+    ZSH_COMPLETIONS_DIR="/usr/local/share/zsh/site-functions"
+elif [[ -w /usr/bin ]]; then
+    # Can write to /usr/bin (fallback)
+    BIN_DIR="${INSTALL_DIR:-/usr/bin}"
+    SHARE_DIR="/usr/share/shipctl"
+    COMPLETIONS_DIR="/etc/bash_completion.d"
+    ZSH_COMPLETIONS_DIR="/usr/share/zsh/site-functions"
 else
     # User installation
     BIN_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
@@ -162,7 +174,38 @@ if ! command -v shipctl &>/dev/null; then
         echo ""
         echo -e "  ${CYAN}export PATH=\"$BIN_DIR:\$PATH\"${RESET}"
         echo ""
-        echo "  Add this line to ~/.bashrc or ~/.zshrc"
+
+        # Auto-add to shell config for Linux
+        if [[ "$BIN_DIR" == "$HOME/.local/bin" ]]; then
+            echo -e "${BOLD}Auto-adding to shell config...${RESET}"
+
+            # Detect shell
+            local shell_rc=""
+            if [[ -n "${ZSH_VERSION:-}" ]]; then
+                shell_rc="$HOME/.zshrc"
+            elif [[ -n "${BASH_VERSION:-}" ]]; then
+                if [[ -f "$HOME/.bashrc" ]]; then
+                    shell_rc="$HOME/.bashrc"
+                elif [[ -f "$HOME/.bash_profile" ]]; then
+                    shell_rc="$HOME/.bash_profile"
+                fi
+            fi
+
+            if [[ -n "$shell_rc" ]]; then
+                if ! grep -q "$BIN_DIR" "$shell_rc" 2>/dev/null; then
+                    echo "" >> "$shell_rc"
+                    echo "# shipctl" >> "$shell_rc"
+                    echo "export PATH=\"$BIN_DIR:\$PATH\"" >> "$shell_rc"
+                    echo -e "  Added to ${CYAN}$shell_rc${RESET}"
+                    log_success "PATH updated. Restart your shell or run:"
+                    echo -e "  ${CYAN}source $shell_rc${RESET}"
+                else
+                    log_info "PATH already configured in $shell_rc"
+                fi
+            else
+                echo "  Add this line to ~/.bashrc or ~/.zshrc"
+            fi
+        fi
         echo ""
     fi
 else

@@ -2,45 +2,204 @@
 #==============================================================================
 # CONFIG.SH - Unified shipctl.yaml Configuration System
 #
-# Replaces the old deploy.env + .env system with a single, opinionated
-# configuration file that supports:
-# - Auto-detection from docker-compose.yml
-# - Environment-specific overrides
-# - Sensible defaults
+# Auto-detection priority:
+# 1. /etc/shipctl/default.yaml - System-wide defaults (for org)
+# 2. ~/.config/shipctl/default.yaml - User defaults
+# 3. ./shipctl.yaml - Project config (overrides defaults)
+# 4. Auto-detect docker-compose.yml anywhere in project
 #
 #==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/colors.sh"
 
-# Default config locations (in order of priority)
-readonly CONFIG_FILES=(
-    "shipctl.yaml"
-    "shipctl.yml"
-    ".shipctl.yaml"
-    ".shipctl.yml"
-)
+# Config locations
+readonly SYSTEM_CONFIG="/etc/shipctl/default.yaml"
+readonly USER_CONFIG="${HOME}/.config/shipctl/default.yaml"
+readonly PROJECT_CONFIG_FILES=("shipctl.yaml" "shipctl.yml" ".shipctl.yaml" ".shipctl.yml")
 
-# Global config state
+# State
 SHIPPCTL_CONFIG_FILE=""
 SHIPPCTL_CONFIG_DATA=""
+SHIPPCTL_PROJECT_ROOT=""
 
 #------------------------------------------------------------------------------
-# Parse YAML (lightweight, no jq dependency)
+# Find project root (where .git or docker-compose is)
+#------------------------------------------------------------------------------
+find_project_root() {
+    local start_dir="${1:-$PWD}"
+
+    # Walk up looking for indicators
+    local dir="$start_dir"
+    while [[ "$dir" != "/" && -n "$dir" ]]; do
+        # Found .git = project root
+        [[ -d "$dir/.git" ]] && echo "$dir" && return 0
+
+        # Found docker-compose.yml = this directory
+        if [[ -f "$dir/docker-compose.yml" ]] || [[ -f "$dir/docker-compose.yaml" ]]; then
+            echo "$dir" && return 0
+        fi
+
+        # Found shipctl.yaml = project root
+        for f in "${PROJECT_CONFIG_FILES[@]}"; do
+            [[ -f "$dir/$f" ]] && echo "$dir" && return 0
+        done
+
+        dir="${dir%/*}"
+    done
+
+    # Default to current directory
+    echo "$start_dir"
+}
+
+#------------------------------------------------------------------------------
+# Auto-detect docker-compose file
+#------------------------------------------------------------------------------
+detect_compose_file() {
+    local search_dir="${1:-$PWD}"
+
+    if [[ -f "$search_dir/docker-compose.yml" ]]; then
+        echo "$search_dir/docker-compose.yml"
+        return 0
+    fi
+    if [[ -f "$search_dir/docker-compose.yaml" ]]; then
+        echo "$search_dir/docker-compose.yaml"
+        return 0
+    fi
+
+    # Search parent directories
+    local dir="$search_dir"
+    while [[ "$dir" != "/" && -n "$dir" ]]; do
+        if [[ -f "$dir/docker-compose.yml" ]]; then
+            echo "$dir/docker-compose.yml"
+            return 0
+        fi
+        if [[ -f "$dir/docker-compose.yaml" ]]; then
+            echo "$dir/docker-compose.yaml"
+            return 0
+        fi
+        dir="${dir%/*}"
+    done
+
+    return 1
+}
+
+#------------------------------------------------------------------------------
+# Auto-detect services from docker-compose.yml
+#------------------------------------------------------------------------------
+detect_services() {
+    local compose_file="$1"
+
+    if [[ ! -f "$compose_file" ]]; then
+        return 1
+    fi
+
+    # Extract service names (lines that start with spaces + name + :)
+    grep -E "^  [a-zA-Z][a-zA-Z0-9_-]+:" "$compose_file" 2>/dev/null | \
+        sed 's/:$//' | \
+        sed 's/^  //' | \
+        grep -v "^\s*#" | \
+        sort -u
+}
+
+#------------------------------------------------------------------------------
+# Auto-detect Dockerfiles in subdirectories
+#------------------------------------------------------------------------------
+detect_dockerfiles() {
+    local search_dir="${1:-$PWD}"
+    local services=()
+
+    for dir in "$search_dir"/*/; do
+        [[ ! -d "$dir" ]] && continue
+        local name="${dir%/}"
+
+        # Skip common non-service directories
+        [[ "$name" == *"node_modules"* ]] && continue
+        [[ "$name" == *".git"* ]] && continue
+        [[ "$name" == *"test"* ]] && continue
+        [[ "$name" == *"docs"* ]] && continue
+
+        # Check for Dockerfile
+        if [[ -f "${dir}Dockerfile" ]] || [[ -f "${dir}dockerfile" ]]; then
+            services+=("${name##*/}")
+        fi
+    done
+
+    printf '%s\n' "${services[@]}"
+}
+
+#------------------------------------------------------------------------------
+# Load and merge configs
+#------------------------------------------------------------------------------
+config_load() {
+    local project_config="${1:-}"
+
+    # Find project root
+    SHIPPCTL_PROJECT_ROOT="$(find_project_root)"
+
+    # Load system config (if exists)
+    local system_data=""
+    if [[ -f "$SYSTEM_CONFIG" ]]; then
+        system_data=$(cat "$SYSTEM_CONFIG")
+    fi
+
+    # Load user config (if exists)
+    local user_data=""
+    if [[ -f "$USER_CONFIG" ]]; then
+        user_data=$(cat "$USER_CONFIG")
+    fi
+
+    # Load project config (if exists)
+    local project_data=""
+    if [[ -n "$project_config" ]] && [[ -f "$project_config" ]]; then
+        project_data=$(cat "$project_config")
+        SHIPPCTL_CONFIG_FILE="$project_config"
+    else
+        # Search for project config
+        for dir in "$SHIPPCTL_PROJECT_ROOT" "${SHIPPCTL_PROJECT_ROOT%/*}"; do
+            [[ ! -d "$dir" ]] && continue
+            for f in "${PROJECT_CONFIG_FILES[@]}"; do
+                if [[ -f "$dir/$f" ]]; then
+                    project_data=$(cat "$dir/$f")
+                    SHIPPCTL_CONFIG_FILE="$dir/$f"
+                    break 2
+                fi
+            done
+        done
+    fi
+
+    # Merge configs: system < user < project (project wins)
+    SHIPPCTL_CONFIG_DATA="$system_data"
+
+    # Add user config (append/override)
+    if [[ -n "$user_data" ]]; then
+        SHIPPCTL_CONFIG_DATA="${SHIPPCTL_CONFIG_DATA}"$'\n'"${user_data}"
+    fi
+
+    # Add project config (override everything)
+    if [[ -n "$project_data" ]]; then
+        SHIPPCTL_CONFIG_DATA="${SHIPPCTL_CONFIG_DATA}"$'\n'"${project_data}"
+    fi
+
+    return 0
+}
+
+#------------------------------------------------------------------------------
+# Parse YAML (simple key: value)
 #------------------------------------------------------------------------------
 yaml_get() {
     local key="$1"
     local data="${2:-$SHIPPCTL_CONFIG_DATA}"
 
-    # Simple key lookup (supports: "services.frontend.image")
+    # Split key by dots
     local parts
     IFS='.' read -ra parts <<< "$key"
 
     local current="$data"
     for part in "${parts[@]}"; do
-        # Extract value for this key
         local value
-        value=$(echo "$current" | grep -E "^${part}[[:space:]]*[:|]" 2>/dev/null | head -1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '"' | tr -d "'" | xargs)
+        value=$(echo "$current" | grep -E "^${part}[[:space:]]*[:|]" 2>/dev/null | head -1 | \
+                 sed 's/^[^:]*:[[:space:]]*//' | tr -d '"' | tr -d "'" | xargs)
         if [[ -n "$value" ]]; then
             current="$value"
         else
@@ -52,347 +211,159 @@ yaml_get() {
     echo "$current"
 }
 
-yaml_get_array() {
-    local key="$1"
-    local indent="${2:-}"
-    local data="${3:-$SHIPPCTL_CONFIG_DATA}"
-
-    # Get lines under this key
-    echo "$data" | grep -E "^${indent}${key}:" -A 100 2>/dev/null | grep -E "^${indent}  - " | sed "s/^${indent}  - //" | tr -d '"' | tr -d "'" | xargs
-}
-
 #------------------------------------------------------------------------------
-# Resolve config file path
-#------------------------------------------------------------------------------
-config_resolve() {
-    local search_dirs=(
-        "${DEPLOY_ROOT}"
-        "${PWD}"
-        "${HOME}/.config/shipctl"
-        "/etc/shipctl"
-    )
-
-    for dir in "${search_dirs[@]}"; do
-        [[ ! -d "$dir" ]] && continue
-
-        for file in "${CONFIG_FILES[@]}"; do
-            local path="${dir}/${file}"
-            if [[ -f "$path" ]]; then
-                echo "$path"
-                return 0
-            fi
-        done
-    done
-
-    return 1
-}
-
-#------------------------------------------------------------------------------
-# Load config from YAML file
-#------------------------------------------------------------------------------
-config_load() {
-    local config_file="${1:-}"
-
-    # Resolve if not provided
-    if [[ -z "$config_file" ]]; then
-        config_file=$(config_resolve)
-        [[ -z "$config_file" ]] && return 1
-    fi
-
-    if [[ ! -f "$config_file" ]]; then
-        log_error "Config file not found: $config_file"
-        return 1
-    fi
-
-    # Normalize YAML to key: value format for parsing
-    local normalized
-    normalized=$(cat "$config_file" | \
-        sed 's/^  /\x00/g' | \
-        tr '\n' '|' | \
-        sed 's/|  /|  /g' | \
-        sed 's/|/\n/g' | \
-        sed '/^[[:space:]]*#/d' | \
-        sed '/^[[:space:]]*$/d' | \
-        tr -d '\r')
-
-    SHIPPCTL_CONFIG_FILE="$config_file"
-    SHIPPCTL_CONFIG_DATA="$normalized"
-
-    log_info "Loaded config: $config_file"
-    return 0
-}
-
-#------------------------------------------------------------------------------
-# Get project metadata
+# Get config value with fallback to auto-detection
 #------------------------------------------------------------------------------
 config_get_project() {
-    echo "$(yaml_get "project" "$SHIPPCTL_CONFIG_DATA")"
+    local val
+    val=$(yaml_get "project")
+    [[ -n "$val" ]] && echo "$val" && return
+
+    # Fallback to directory name
+    echo "${SHIPPCTL_PROJECT_ROOT##*/}"
 }
 
 config_get_version() {
-    echo "$(yaml_get "version" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "version"
 }
 
-#------------------------------------------------------------------------------
-# Get deployment target settings
-#------------------------------------------------------------------------------
 config_get_deploy_method() {
-    echo "$(yaml_get "deploy.method" "$SHIPPCTL_CONFIG_DATA")"
-}
-
-config_get_remote_host() {
-    echo "$(yaml_get "deploy.remote.host" "$SHIPPCTL_CONFIG_DATA")"
-}
-
-config_get_remote_user() {
-    echo "$(yaml_get "deploy.remote.user" "$SHIPPCTL_CONFIG_DATA")"
-}
-
-config_get_ssh_key() {
-    echo "$(yaml_get "deploy.remote.ssh_key" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "deploy.method" || echo "local"
 }
 
 config_get_compose_dir() {
-    echo "$(yaml_get "deploy.compose_dir" "$SHIPPCTL_CONFIG_DATA")"
+    local val
+    val=$(yaml_get "deploy.compose_dir")
+    if [[ -n "$val" ]]; then
+        echo "$val"
+    else
+        # Auto-detect
+        local compose_file
+        compose_file=$(detect_compose_file "$SHIPPCTL_PROJECT_ROOT")
+        if [[ -n "$compose_file" ]]; then
+            echo "${compose_file%/*}"
+        else
+            echo "."
+        fi
+    fi
 }
 
-#------------------------------------------------------------------------------
-# Get orchestrator settings
-#------------------------------------------------------------------------------
 config_get_orchestrator() {
-    local orch
-    orch=$(yaml_get "deploy.orchestrator" "$SHIPPCTL_CONFIG_DATA")
-    echo "${orch:-compose}"
+    yaml_get "deploy.orchestrator" || echo "compose"
 }
 
 config_get_namespace() {
-    echo "$(yaml_get "deploy.namespace" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "deploy.namespace"
 }
 
 config_get_stack() {
-    echo "$(yaml_get "deploy.stack" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "deploy.stack"
 }
 
-#------------------------------------------------------------------------------
-# Get cloud provider settings
-#------------------------------------------------------------------------------
 config_get_provider() {
-    echo "$(yaml_get "deploy.provider" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "deploy.provider"
 }
 
 config_get_cluster() {
-    echo "$(yaml_get "deploy.cluster" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "deploy.cluster"
 }
 
-#------------------------------------------------------------------------------
-# Get registry settings
-#------------------------------------------------------------------------------
 config_get_registry() {
-    echo "$(yaml_get "registry.url" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "registry.url" || echo "docker.io"
 }
 
 config_get_registry_username() {
-    echo "$(yaml_get "registry.username" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "registry.username"
+}
+
+config_get_remote_host() {
+    yaml_get "deploy.remote.host"
+}
+
+config_get_remote_user() {
+    yaml_get "deploy.remote.user" || echo "root"
+}
+
+config_get_ssh_key() {
+    yaml_get "deploy.remote.ssh_key"
 }
 
 #------------------------------------------------------------------------------
-# Get services
+# Get services (from config or auto-detect)
 #------------------------------------------------------------------------------
 config_get_services() {
-    local compose_dir="${1:-$(config_get_compose_dir)}"
-
-    # First check if services are defined in YAML
+    # Check config for explicit services
     local yaml_services
-    yaml_services=$(yaml_get "services" "$SHIPPCTL_CONFIG_DATA")
+    yaml_services=$(yaml_get "services")
 
-    if [[ -n "$yaml_services" && "$yaml_services" != "null" ]]; then
-        # Parse services from YAML
-        local service_lines
-        service_lines=$(echo "$SHIPPCTL_CONFIG_DATA" | grep -E "^  [a-zA-Z]" | sed 's/:$//' | xargs)
-
-        local services=()
-        while IFS= read -r svc; do
-            [[ -z "$svc" ]] && continue
-            services+=("$svc")
-        done <<< "$service_lines"
-
-        echo "${services[@]}"
+    if [[ -n "$yaml_services" && "$yaml_services" != "null" && "$yaml_services" != "[]" ]]; then
+        # Parse from YAML services section
+        echo "$SHIPPCTL_CONFIG_DATA" | grep -E "^  - " | sed 's/^  - //' | tr -d '"' | xargs
         return 0
     fi
 
-    # Fall back to docker-compose.yml detection
+    # Auto-detect from docker-compose
+    local compose_dir
+    compose_dir=$(config_get_compose_dir)
+
     if [[ -n "$compose_dir" ]] && [[ -f "${compose_dir}/docker-compose.yml" ]]; then
-        compose_detect_services "${compose_dir}/docker-compose.yml"
-    elif [[ -f "docker-compose.yml" ]]; then
-        compose_detect_services "docker-compose.yml"
-    elif [[ -f "docker-compose.yaml" ]]; then
-        compose_detect_services "docker-compose.yaml"
+        detect_services "${compose_dir}/docker-compose.yml"
+        return 0
     fi
+
+    # Auto-detect Dockerfiles
+    detect_dockerfiles "$SHIPPCTL_PROJECT_ROOT"
 }
 
 #------------------------------------------------------------------------------
-# Get single service config
+# Get service-specific config
 #------------------------------------------------------------------------------
-config_get_service_image() {
-    local service="$1"
-    echo "$(yaml_get "services.${service}.image" "$SHIPPCTL_CONFIG_DATA")"
-}
-
 config_get_service_dir() {
     local service="$1"
     local dir
-    dir=$(yaml_get "services.${service}.directory" "$SHIPPCTL_CONFIG_DATA")
-    [[ -z "$dir" ]] && dir="."
+
+    dir=$(yaml_get "services.${service}.directory")
+    if [[ -z "$dir" ]]; then
+        # Try find Dockerfile in subdirectories
+        if [[ -f "$SHIPPCTL_PROJECT_ROOT/${service}/Dockerfile" ]] || \
+           [[ -f "$SHIPPCTL_PROJECT_ROOT/${service}/dockerfile" ]]; then
+            dir="./${service}"
+        else
+            dir="."
+        fi
+    fi
     echo "$dir"
 }
 
-config_get_service_health() {
+config_get_service_image() {
     local service="$1"
-    local health_type
-    health_type=$(yaml_get "services.${service}.health.type" "$SHIPPCTL_CONFIG_DATA")
-    echo "${health_type:-none}"
-}
-
-config_get_service_health_port() {
-    local service="$1"
-    echo "$(yaml_get "services.${service}.health.port" "$SHIPPCTL_CONFIG_DATA")"
-}
-
-config_get_service_health_path() {
-    local service="$1"
-    echo "$(yaml_get "services.${service}.health.path" "$SHIPPCTL_CONFIG_DATA")"
+    yaml_get "services.${service}.image"
 }
 
 #------------------------------------------------------------------------------
-# Auto-detect services from docker-compose.yml
+# Export config as environment variables
 #------------------------------------------------------------------------------
-compose_detect_services() {
-    local compose_file="$1"
-
-    if [[ ! -f "$compose_file" ]]; then
-        return 1
-    fi
-
-    # Extract service names from compose file
-    grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | sort -u
+config_export_env() {
+    export SHIPPCTL_PROJECT_ROOT="$SHIPPCTL_PROJECT_ROOT"
+    export SHIPPCTL_CONFIG_FILE="$SHIPPCTL_CONFIG_FILE"
+    export SHIPPCTL_PROJECT="$(config_get_project)"
+    export SHIPPCTL_ORCHESTRATOR="$(config_get_orchestrator)"
+    export SHIPPCTL_COMPOSE_DIR="$(config_get_compose_dir)"
+    export DOCKER_REGISTRY="$(config_get_registry)"
+    export DOCKER_REGISTRY_USERNAME="$(config_get_registry_username)"
 }
 
 #------------------------------------------------------------------------------
-# Auto-detect service image from compose
-#------------------------------------------------------------------------------
-compose_detect_image() {
-    local compose_file="$1"
-    local service="$2"
-
-    # Extract image for service
-    sed -n "/^  ${service}:$/,/^  [a-zA-Z]/" "$compose_file" 2>/dev/null | grep "image:" | sed 's/.*image: *//' | tr -d '"' | tr -d "'" | xargs
-}
-
-#------------------------------------------------------------------------------
-# Validate config has required fields
+# Validate config
 #------------------------------------------------------------------------------
 config_validate() {
     local errors=0
 
-    # Check if we have services
     local services
     services=$(config_get_services)
     if [[ -z "$services" ]]; then
-        log_error "No services defined (add services to shipctl.yaml or create docker-compose.yml)"
-        ((errors++)) || true
-    fi
-
-    # For remote deploy, check SSH settings
-    local method
-    method=$(config_get_deploy_method)
-    if [[ "$method" == "ssh" ]]; then
-        local host
-        host=$(config_get_remote_host)
-        if [[ -z "$host" ]]; then
-            log_error "deploy.remote.host is required for SSH deployment"
-            ((errors++)) || true
-        fi
-    fi
-
-    # Check registry credentials
-    local registry
-    registry=$(config_get_registry)
-    if [[ -n "$registry" ]]; then
-        local username
-        username=$(config_get_registry_username)
-        if [[ -z "$username" ]]; then
-            log_error "registry.username is required when registry is set"
-            ((errors++)) || true
-        fi
+        log_warn "No services found (create docker-compose.yml or add services to shipctl.yaml)"
     fi
 
     return $errors
-}
-
-#------------------------------------------------------------------------------
-# Generate example config
-#------------------------------------------------------------------------------
-config_generate_example() {
-    cat <<'EOF'
-# shipctl.yaml - Deployment Configuration
-#
-# Place this in your project root for automatic detection.
-# Or use: shipctl --config /path/to/shipctl.yaml
-
-# Project name (optional, for display only)
-project: my-project
-version: 1
-
-# Deployment settings
-deploy:
-  # Deployment method: local, ssh, or cloud
-  method: local
-
-  # SSH settings (required for method: ssh)
-  remote:
-    host: your-server.com
-    user: deploy
-    ssh_key: ~/.ssh/id_rsa
-
-  # Directory containing docker-compose.yml
-  compose_dir: .
-
-  # Orchestrator: compose, swarm, kubernetes
-  orchestrator: compose
-
-  # Cloud provider (alternative to SSH): aws, gcp, azure, alibaba
-  # provider: aws
-  # cluster: my-cluster
-
-# Container registry
-registry:
-  url: docker.io
-  username: your-dockerhub-username
-  # password is loaded from DOCKER_REGISTRY_PASSWORD env var
-
-# Services (auto-detected from docker-compose.yml if not specified)
-# services:
-#   - frontend
-#   - backend
-#   - api
-EOF
-}
-
-#------------------------------------------------------------------------------
-# Get all config as environment variables (for scripts)
-#------------------------------------------------------------------------------
-config_export_env() {
-    local config_file="${1:-$SHIPPCTL_CONFIG_FILE}"
-
-    # Export basic settings
-    export SHIPPCTL_PROJECT="$(config_get_project)"
-    export SHIPPCTL_ORCHESTRATOR="$(config_get_orchestrator)"
-    export SHIPPCTL_PROVIDER="$(config_get_provider)"
-    export SHIPPCTL_REMOTE_HOST="$(config_get_remote_host)"
-    export SHIPPCTL_REMOTE_USER="$(config_get_remote_user)"
-    export SHIPPCTL_COMPOSE_DIR="$(config_get_compose_dir)"
-
-    # Export registry settings
-    export DOCKER_REGISTRY="$(config_get_registry)"
-    export DOCKER_REGISTRY_USERNAME="$(config_get_registry_username)"
 }

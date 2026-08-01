@@ -290,39 +290,22 @@ cmd_init() {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo ""
 
-    # Detect docker-compose
+    # Auto-detect compose file
     local compose_file=""
     if [[ -f "docker-compose.yml" ]]; then
         compose_file="docker-compose.yml"
+        echo -e "${GREEN}✓${RESET} Found docker-compose.yml"
     elif [[ -f "docker-compose.yaml" ]]; then
         compose_file="docker-compose.yaml"
+        echo -e "${GREEN}✓${RESET} Found docker-compose.yaml"
     fi
 
-    if [[ -n "$compose_file" ]]; then
-        echo -e "${GREEN}✓${RESET} Found $compose_file"
-        local services
-        services=$(grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | head -10)
-        echo -e "${GREEN}✓${RESET} Detected services: ${CYAN}${services}${RESET}"
-        echo ""
-    fi
-
-    # Generate config
-    echo -e "${BOLD}Creating shipctl.yaml...${RESET}"
-
-    local project_name="${PWD##*/}"
-    local services_line=""
-
-    if [[ -n "$services" ]]; then
-        services_line="# services:"
-        while IFS= read -r svc; do
-            [[ -z "$svc" ]] && continue
-            services_line+=$'\n'"#   - $svc"
-        done <<< "$services"
-    fi
-
+    # Generate minimal config
     cat > "shipctl.yaml" <<EOF
-# shipctl.yaml - Deployment Configuration
-project: ${project_name}
+# shipctl.yaml
+# https://github.com/arramandhanu/shipctl
+
+project: ${PWD##*/}
 
 deploy:
   method: local
@@ -331,19 +314,15 @@ deploy:
 
 registry:
   url: docker.io
-
-${services_line}
 EOF
 
     echo -e "${GREEN}✓${RESET} Created: shipctl.yaml"
-
-    # Generate .env.example
     secrets_generate_template ".env.example"
-
     echo ""
     echo -e "${BOLD}Next steps:${RESET}"
-    echo -e "  ${CYAN}1.${RESET} Add credentials: ${CYAN}cp .env.example .env && nano .env${RESET}"
-    echo -e "  ${CYAN}2.${RESET} Deploy: ${CYAN}shipctl${RESET}"
+    echo -e "  ${CYAN}1.${RESET} cp .env.example .env && nano .env"
+    echo -e "  ${CYAN}2.${RESET} shipctl --list"
+    echo -e "  ${CYAN}3.${RESET} shipctl <service>"
     echo ""
 }
 
@@ -896,8 +875,8 @@ cmd_doctor() {
     # kubectl
     if command -v kubectl &>/dev/null; then
         local k8s_ver
-        k8s_ver=$(kubectl version --client --short 2>/dev/null | cut -d' ' -f3)
-        echo -e "  ${GREEN}✓${RESET} kubectl: $k8s_ver"
+        k8s_ver=$(kubectl version --client 2>/dev/null | grep -o 'v[0-9]\+\.[0-9]\+' | head -1)
+        echo -e "  ${GREEN}✓${RESET} kubectl: ${k8s_ver:-ok}"
     else
         echo -e "  ${GRAY}─${RESET} kubectl: not installed (optional)"
     fi
@@ -926,12 +905,17 @@ cmd_doctor() {
     echo ""
 
     # Config file
-    local config_file
-    config_file=$(config_resolve 2>/dev/null)
+    local config_file=""
+    for f in shipctl.yaml shipctl.yml .shipctl.yaml; do
+        if [[ -f "$f" ]]; then
+            config_file="$PWD/$f"
+            break
+        fi
+    done
     if [[ -n "$config_file" ]]; then
         echo -e "  ${GREEN}✓${RESET} Config: $config_file"
     else
-        echo -e "  ${YELLOW}⚠${RESET} Config: not found (run 'shipctl init' or 'shipctl setup')"
+        echo -e "  ${YELLOW}⚠${RESET} Config: not found (run 'shipctl init')"
     fi
 
     # .env
@@ -948,14 +932,14 @@ cmd_doctor() {
         local compose_file="docker-compose.yml"
         [[ -f "docker-compose.yaml" ]] && compose_file="docker-compose.yaml"
         local svc_count
-        svc_count=$(grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | wc -l | xargs)
+        svc_count=$(grep -E "^  [a-zA-Z]" "$compose_file" 2>/dev/null | sed 's/:$//' | grep -v "^\s*#" | wc -l | xargs || echo "0")
         echo -e "  ${GREEN}✓${RESET} Compose: $compose_file ($svc_count services)"
     else
         echo -e "  ${GRAY}─${RESET} Compose: not found"
     fi
 
     # SSH key
-    if [[ -n "$SSH_KEY" ]]; then
+    if [[ -n "${SSH_KEY:-}" ]]; then
         local ssh_key_expanded="${SSH_KEY/#\~/$HOME}"
         if [[ -f "$ssh_key_expanded" ]]; then
             echo -e "  ${GREEN}✓${RESET} SSH key: $SSH_KEY"
