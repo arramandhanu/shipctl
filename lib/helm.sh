@@ -75,20 +75,20 @@ helm_deploy() {
     fi
 
     # Build helm upgrade command
-    local cmd="helm upgrade --install"
-    cmd+=" --namespace '$namespace'"
-    cmd+=" --create-namespace"
-    cmd+=" --timeout 5m"
-    cmd+=" --wait"
+    local -a cmd=(helm upgrade --install)
+    cmd+=(--namespace "$namespace")
+    cmd+=(--create-namespace)
+    cmd+=(--timeout 5m)
+    cmd+=(--wait)
 
     if [[ "$dry_run" == "true" ]]; then
-        cmd+=" --dry-run --debug"
+        cmd+=(--dry-run --debug)
         echo -e "${MAGENTA}  ⚡ DRY-RUN${RESET}"
     fi
 
     # Add values file
     if [[ -n "$values_file" && -f "$values_file" ]]; then
-        cmd+=" --values '$values_file'"
+        cmd+=(--values "$values_file")
         echo -e "  Values: ${values_file}"
     fi
 
@@ -96,12 +96,12 @@ helm_deploy() {
     if [[ -n "$set_values" ]]; then
         IFS=',' read -ra sets <<< "$set_values"
         for s in "${sets[@]}"; do
-            cmd+=" --set '$s'"
+            cmd+=(--set "$s")
         done
     fi
 
-    cmd+=" '$release_name'"
-    cmd+=" '$chart_path'"
+    cmd+=("$release_name")
+    cmd+=("$chart_path")
 
     echo ""
     echo -e "${GRAY}  Executing: helm upgrade --install ...${RESET}"
@@ -111,7 +111,7 @@ helm_deploy() {
     start_time=$(date +%s)
     local result=0
 
-    if eval "$cmd" 2>&1; then
+    if "${cmd[@]}" 2>&1; then
         local end_time
         end_time=$(date +%s)
         local duration=$((end_time - start_time))
@@ -150,19 +150,19 @@ helm_rollback() {
     echo -e "  Namespace: ${namespace}"
     echo -e "  Revision: ${revision}"
 
-    local cmd="helm rollback"
-    cmd+=" --namespace '$namespace'"
+    local -a cmd=(helm rollback)
+    cmd+=(--namespace "$namespace")
 
     if [[ "$dry_run" == "true" ]]; then
-        cmd+=" --dry-run"
+        cmd+=(--dry-run)
         echo -e "${MAGENTA}  ⚡ DRY-RUN${RESET}"
     fi
 
-    cmd+=" '$release_name'"
-    cmd+=" $revision"
+    cmd+=("$release_name")
+    cmd+=("$revision")
 
     echo ""
-    if eval "$cmd" 2>&1; then
+    if "${cmd[@]}" 2>&1; then
         echo -e "${GREEN}  ✓ Rolled back to r${revision}${RESET}"
         return 0
     else
@@ -178,11 +178,11 @@ helm_list() {
     local namespace="${1:-}"
     local format="${2:-table}"  # table, json, yaml
 
-    local cmd="helm list"
-    [[ -n "$namespace" ]] && cmd+=" --namespace '$namespace'"
-    cmd+=" --output $format"
+    local -a cmd=(helm list)
+    [[ -n "$namespace" ]] && cmd+=(--namespace "$namespace")
+    cmd+=(--output "$format")
 
-    eval "$cmd" 2>/dev/null
+    "${cmd[@]}" 2>/dev/null
 }
 
 #------------------------------------------------------------------------------
@@ -208,24 +208,24 @@ helm_template() {
     local values_file="${4:-}"
     local set_values="${5:-}"
 
-    local cmd="helm template"
-    cmd+=" --namespace '$namespace'"
+    local -a cmd=(helm template)
+    cmd+=(--namespace "$namespace")
 
     if [[ -n "$values_file" && -f "$values_file" ]]; then
-        cmd+=" --values '$values_file'"
+        cmd+=(--values "$values_file")
     fi
 
     if [[ -n "$set_values" ]]; then
         IFS=',' read -ra sets <<< "$set_values"
         for s in "${sets[@]}"; do
-            cmd+=" --set '$s'"
+            cmd+=(--set "$s")
         done
     fi
 
-    cmd+=" '$release_name'"
-    cmd+=" '$chart'"
+    cmd+=("$release_name")
+    cmd+=("$chart")
 
-    eval "$cmd" 2>/dev/null
+    "${cmd[@]}" 2>/dev/null
 }
 
 #------------------------------------------------------------------------------

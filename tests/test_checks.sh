@@ -43,7 +43,7 @@ echo -e "${CYAN}[TEST] check_env_vars${RESET}"
     export REMOTE_HOST="192.168.1.1"
     export REMOTE_USER="deploy"
     
-    check_env_vars 2>/dev/null && log_pass "check_env_vars: passes with all vars set" || log_fail "check_env_vars"
+    check_env_vars DOCKERHUB_USERNAME DOCKERHUB_PASSWORD REMOTE_HOST REMOTE_USER 2>/dev/null && log_pass "check_env_vars: passes with all vars set" || log_fail "check_env_vars"
 )
 
 (
@@ -52,7 +52,7 @@ echo -e "${CYAN}[TEST] check_env_vars${RESET}"
     unset REMOTE_HOST 2>/dev/null
     unset REMOTE_USER 2>/dev/null
     
-    check_env_vars 2>/dev/null && log_fail "check_env_vars: should fail with unset vars" || log_pass "check_env_vars: fails with missing vars"
+    check_env_vars DOCKERHUB_USERNAME DOCKERHUB_PASSWORD REMOTE_HOST REMOTE_USER 2>/dev/null && log_fail "check_env_vars: should fail with unset vars" || log_pass "check_env_vars: fails with missing vars"
 )
 
 #------------------------------------------------------------------------------
