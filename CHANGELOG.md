@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Installer now adds its bin directory to PATH automatically (zsh, bash, fish); set `SHIPCTL_NO_MODIFY_PATH=1` to opt out
+- Installer now installs the real zsh completion file (`_shipctl`) instead of the bash one
+
 ## [0.8.1] - 2026-12-29
 
 ### Fixed

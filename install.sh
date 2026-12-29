@@ -7,6 +7,7 @@
 #
 # Options:
 #   INSTALL_DIR=/custom/path  - Install to custom directory
+#   SHIPCTL_NO_MODIFY_PATH=1  - Do not edit shell rc files (print the PATH line instead)
 #
 # Default installation paths:
 #   - Binary:      /usr/local/bin/shipctl (or ~/.local/bin/shipctl)
@@ -141,9 +142,9 @@ if [[ -f "$SHARE_DIR/completions/shipctl.bash" ]]; then
 fi
 
 # Install zsh completions
-if [[ -f "$SHARE_DIR/completions/shipctl.bash" ]]; then
+if [[ -f "$SHARE_DIR/completions/_shipctl" ]]; then
     if [[ -d "$ZSH_COMPLETIONS_DIR" ]] && [[ -w "$ZSH_COMPLETIONS_DIR" || -n "$USE_SUDO" ]]; then
-        $USE_SUDO cp "$SHARE_DIR/completions/shipctl.bash" "$ZSH_COMPLETIONS_DIR/_shipctl"
+        $USE_SUDO cp "$SHARE_DIR/completions/_shipctl" "$ZSH_COMPLETIONS_DIR/_shipctl"
         log_success "Zsh completions installed"
     fi
 fi
@@ -155,19 +156,53 @@ echo -e "  Binary:    ${CYAN}$BIN_DIR/shipctl${RESET}"
 echo -e "  App files: ${CYAN}$SHARE_DIR${RESET}"
 echo ""
 
-# Check if in PATH
-if ! command -v shipctl &>/dev/null; then
-    if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
-        echo -e "${BOLD}Add to PATH:${RESET}"
+# Ensure BIN_DIR is on PATH (set SHIPCTL_NO_MODIFY_PATH=1 to skip)
+PATH_UPDATED_FILE=""
+ensure_in_path() {
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) return 0 ;;
+    esac
+
+    local shell_name rc_file line
+    shell_name="$(basename "${SHELL:-}")"
+    case "$shell_name" in
+        zsh)  rc_file="${ZDOTDIR:-$HOME}/.zshrc"; line="export PATH=\"$BIN_DIR:\$PATH\"" ;;
+        bash)
+            if [[ "$(uname -s)" == "Darwin" ]]; then rc_file="$HOME/.bash_profile"; else rc_file="$HOME/.bashrc"; fi
+            line="export PATH=\"$BIN_DIR:\$PATH\""
+            ;;
+        fish) rc_file="$HOME/.config/fish/config.fish"; line="fish_add_path \"$BIN_DIR\"" ;;
+        *)    rc_file="$HOME/.profile"; line="export PATH=\"$BIN_DIR:\$PATH\"" ;;
+    esac
+
+    if [[ "${SHIPCTL_NO_MODIFY_PATH:-0}" == "1" ]]; then
+        echo -e "${BOLD}Add to PATH:${RESET}  ${CYAN}${line}${RESET}  (in ${rc_file})"
         echo ""
-        echo -e "  ${CYAN}export PATH=\"$BIN_DIR:\$PATH\"${RESET}"
-        echo ""
-        echo "  Add this line to ~/.bashrc or ~/.zshrc"
-        echo ""
+        return 0
     fi
-else
+
+    mkdir -p "$(dirname "$rc_file")"
+    if ! grep -qsF "# added by shipctl installer" "$rc_file"; then
+        {
+            echo ""
+            echo "# added by shipctl installer"
+            echo "$line"
+        } >> "$rc_file"
+    fi
+    PATH_UPDATED_FILE="$rc_file"
+    log_success "Added $BIN_DIR to PATH in $rc_file"
+}
+
+if command -v shipctl &>/dev/null; then
     log_success "shipctl is in your PATH"
     echo ""
+else
+    ensure_in_path
+    if [[ -n "$PATH_UPDATED_FILE" ]]; then
+        echo ""
+        echo -e "  Open a new terminal, or run: ${CYAN}source $PATH_UPDATED_FILE${RESET}"
+        echo ""
+    fi
 fi
 
 echo -e "${BOLD}Get started:${RESET}"
