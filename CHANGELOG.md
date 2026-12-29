@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Installer now adds its bin directory to PATH automatically (zsh, bash, fish); set `SHIPCTL_NO_MODIFY_PATH=1` to opt out
+- Installer links `shipctl` into a directory already on PATH (user dir, or `/usr/local/bin` via sudo) so it works immediately in the current shell
 - Installer now installs the real zsh completion file (`_shipctl`) instead of the bash one
 
 ### Fixed
@@ -20,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Removed tracked `release.tar.gz` and the outdated v0.0.2 audit file
-- README version badge aligned with 0.8.0
+- README version badge aligned with 0.8.1
 - `softprops/action-gh-release` bumped to v2; added ShellCheck CI job
 
 ## [0.0.2] - 2026-06-07

@@ -193,12 +193,55 @@ ensure_in_path() {
     log_success "Added $BIN_DIR to PATH in $rc_file"
 }
 
+# Make shipctl usable in the CURRENT shell. A script cannot change its parent
+# shell's PATH, so instead symlink into a directory that is ALREADY on PATH:
+#   1. a user-writable directory inside $HOME that is on PATH
+#   2. /usr/local/bin (always on PATH) - via sudo if needed
+link_into_existing_path_dir() {
+    local dir
+    local IFS=':'
+    for dir in $PATH; do
+        [[ -n "$dir" && -d "$dir" && -w "$dir" ]] || continue
+        [[ "$dir" == "$BIN_DIR" ]] && continue
+        case "$dir" in
+            "$HOME"/*) ;;
+            *) continue ;;
+        esac
+        if [[ -e "$dir/shipctl" && ! -L "$dir/shipctl" ]]; then continue; fi
+        if ln -sf "$SHARE_DIR/shipctl" "$dir/shipctl" 2>/dev/null; then
+            LINKED_DIR="$dir"
+            return 0
+        fi
+    done
+
+    case ":$PATH:" in
+        *":/usr/local/bin:"*)
+            if [[ -e /usr/local/bin/shipctl && ! -L /usr/local/bin/shipctl ]]; then return 1; fi
+            if [[ -w /usr/local/bin ]]; then
+                ln -sf "$SHARE_DIR/shipctl" /usr/local/bin/shipctl && LINKED_DIR="/usr/local/bin" && return 0
+            elif command -v sudo &>/dev/null; then
+                log_info "Linking into /usr/local/bin so shipctl works immediately (sudo may ask for your password)..."
+                if sudo ln -sf "$SHARE_DIR/shipctl" /usr/local/bin/shipctl; then
+                    LINKED_DIR="/usr/local/bin"
+                    return 0
+                fi
+            fi
+            ;;
+    esac
+    return 1
+}
+
+LINKED_DIR=""
 if command -v shipctl &>/dev/null; then
     log_success "shipctl is in your PATH"
     echo ""
 else
+    if [[ "${SHIPCTL_NO_MODIFY_PATH:-0}" != "1" ]] && link_into_existing_path_dir; then
+        log_success "Linked shipctl into $LINKED_DIR (already on your PATH) - ready to use now"
+        echo ""
+    fi
     ensure_in_path
-    if [[ -n "$PATH_UPDATED_FILE" ]]; then
+    if [[ -n "$PATH_UPDATED_FILE" && -z "$LINKED_DIR" ]]; then
         echo ""
         echo -e "  Open a new terminal, or run: ${CYAN}source $PATH_UPDATED_FILE${RESET}"
         echo ""
