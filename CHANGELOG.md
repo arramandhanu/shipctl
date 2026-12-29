@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Helm: build commands as arrays instead of `eval` strings (command-injection risk)
+- `catalog_list` fallback (no `jq`) now matches compact JSON
+- `check_env_vars` tests now pass variable names to the function
+
+### Changed
+- Removed tracked `release.tar.gz` and the outdated v0.0.2 audit file
+- README version badge aligned with 0.8.0
+- `softprops/action-gh-release` bumped to v2; added ShellCheck CI job
+
 ## [0.0.2] - 2026-06-07
 
 ### Added

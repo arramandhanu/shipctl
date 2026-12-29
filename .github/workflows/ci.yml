@@ -17,6 +17,14 @@ on:
       - master
 
 jobs:
+  lint:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ShellCheck (errors only)
+        run: shellcheck --severity=error shipctl lib/*.sh lib/*/*.sh install.sh
+
   #----------------------------------------------------------------------------
   # Test across multiple platforms
   #----------------------------------------------------------------------------

@@ -222,8 +222,8 @@ catalog_list() {
         fi
     else
         echo -e "${GRAY}Install jq for full catalog functionality${RESET}"
-        grep -o '"name": "[^"]*"' "$CATALOG_INDEX" | while read -r line; do
-            echo "$line" | sed 's/"name": "//;s/"$//'
+        grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]*"' "$CATALOG_INDEX" | while read -r line; do
+            echo "$line" | sed -E 's/"name"[[:space:]]*:[[:space:]]*"//;s/"$//'
         done
     fi
 
