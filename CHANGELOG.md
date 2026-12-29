@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-29
+
 ### Fixed
 - Helm: build commands as arrays instead of `eval` strings (command-injection risk)
 - `catalog_list` fallback (no `jq`) now matches compact JSON
